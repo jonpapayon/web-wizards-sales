@@ -19,6 +19,7 @@ class El extends Node_ {
   getAttribute(k) { return this.attributes[k]; }
   addEventListener(t, f) { (this.listeners[t] ||= []).push(f); }
   append(...ns) { for (const n of ns) { const x = typeof n === "string" ? new Text_(n) : n; if (x.parent) x.remove(); x.parent = this; this.childNodes.push(x); } }
+  prepend(...ns) { const old = this.childNodes; this.childNodes = []; this.append(...ns); const added = this.childNodes; this.childNodes = [...added, ...old.filter((c) => !added.includes(c))]; }
   replaceChildren(...ns) { this.childNodes.forEach((c) => (c.parent = null)); this.childNodes = []; this._html = null; this.append(...ns); }
   remove() { if (this.parent) { this.parent.childNodes = this.parent.childNodes.filter((c) => c !== this); this.parent = null; } }
   get children() { return this.childNodes.filter((c) => c instanceof El); }

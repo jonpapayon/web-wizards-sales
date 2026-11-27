@@ -104,12 +104,20 @@ function badgeClass(c) { return h("span", { class: `badge ${c || "neutral"}` }, 
 const STATE_GROUP = { mensaje_borrador: "todo", pendiente_aprobacion: "todo", aprobado: "todo", contactado: "contact", en_conversacion: "contact",
   interesado: "won", reunion_agendada: "won", demo_realizada: "won", propuesta_enviada: "won", negociacion: "won", ganado: "won" };
 function stateEl(s) {
-  const g = s === "no_contactar" ? "blocked" : FINALS.includes(s) ? "final" : STATE_GROUP[s] || "";
+  const g = s === "no_contactar" ? "blocked" : FINALS.includes(s) ? "final" : s === "pausado" ? "paused" : STATE_GROUP[s] || "";
   return h("span", { class: `state ${g}` }, STATE_LABEL[s] || s);
 }
+// Leyenda única de clases y etapas (Prospectos y Pipeline). Los mismos colores significan lo mismo en todas las secciones.
+function legendBar() {
+  const dot = (cls, label) => h("span", { class: `state ${cls}` }, label);
+  return h("div", { class: "legend-bar", "aria-label": "Qué significa cada color" },
+    h("span", { class: "lg-group" }, h("span", { class: "lg-title" }, "Clase:"), badgeClass("A"), "prioridad alta", badgeClass("B"), "media", badgeClass("C"), "baja, sin mensaje"),
+    h("span", { class: "lg-group" }, h("span", { class: "lg-title" }, "Etapa:"), dot("", "calificado"), dot("todo", "te toca (preparar, aprobar o enviar)"), dot("contact", "en contacto"),
+      dot("won", "avanzando o ganado"), dot("final", "cerrado o en pausa"), dot("blocked", "no contactar")));
+}
 // Carga: silueta de título + filas (se parece a casi todas las vistas y no salta al llegar los datos).
-function skeleton() {
-  return h("div", { class: "sk-page", "aria-busy": "true", "aria-label": "Cargando" }, h("div", { class: "skeleton sk-title" }), h("div", { class: "skeleton sk-sub" }),
+function skeleton(label = "Cargando…") {
+  return h("div", { class: "sk-page", "aria-busy": "true", "aria-label": label }, h("div", { class: "sk-label", role: "status" }, label), h("div", { class: "skeleton sk-title" }), h("div", { class: "skeleton sk-sub" }),
     h("div", { class: "sk-rows" }, Array.from({ length: 6 }, () => h("div", { class: "skeleton sk-row" }))));
 }
 
@@ -233,11 +241,11 @@ function addBizDays(ymd, n) {
 const CANALES = ["whatsapp", "email", "telefono", "formulario_web", "instagram_dm", "facebook_messenger", "presencial"];
 // «Marcar como enviado»: una persona ya envió el mensaje aprobado fuera del sistema. Hace los dos pasos de siempre con los
 // mismos endpoints: registra la interacción (mensaje_inicial) y mueve a «Primer contacto» con el FU1 (D+3 hábiles, policies/contact-cadence.md).
-async function markSent(L, after) {
+async function markSent(L, after, canal) {
   if (!isWorker() && !who() && !(await askName())) return;
   const persona = isWorker() ? SESSION.nombre : who();
-  const canal0 = CANALES.includes(L.canal_preferido) ? L.canal_preferido : "whatsapp";
-  const r = await modal({ title: "Marcar como enviado", text: `${L.nombre_negocio}: registra que una persona ya envió el mensaje aprobado y deja programado el primer seguimiento. Este sistema no envía nada.`,
+  const canal0 = CANALES.includes(canal) ? canal : CANALES.includes(L.canal_preferido) ? L.canal_preferido : "whatsapp";
+  const r = await modal({ title: "Marcar como enviado", text: `${L.nombre_negocio}: el CRM anota el envío con fecha y hora y programa solo el primer seguimiento (Recordatorio) a 3 días hábiles. Puedes cambiar la fecha. Este sistema no envía nada.`,
     fields: [{ name: "canal", label: "Canal por el que se envió", type: "select", value: canal0, options: CANALES.map((v) => ({ value: v, label: CANAL[v] || v })) },
       { name: "resumen", label: "Resumen (sin datos sensibles)", type: "textarea", required: true, value: `Mensaje inicial aprobado enviado por ${persona}.` },
       { name: "proxima_accion", label: "Próxima acción", required: true, value: "Enviar seguimiento 1 (FU1) si no responde" },
@@ -247,7 +255,7 @@ async function markSent(L, after) {
   try { await api(`/api/leads/${L.lead_id}/interaction`, { direccion: "saliente", tipo: "mensaje_inicial", canal: r.canal, resumen: r.resumen }); }
   catch (e) { return toast(e.message, "bad"); }
   try { await api(`/api/leads/${L.lead_id}/transition`, { to: "contactado", proxima_accion: r.proxima_accion, proximo_seguimiento: r.fecha, nota: "Envío registrado desde el dashboard" });
-    toast(`Envío registrado. ${L.nombre_negocio} pasa a «Primer contacto» con seguimiento el ${r.fecha}.`, "ok"); }
+    delete LEAD_CACHE[L.lead_id]; toast(`Envío registrado. Primer seguimiento programado para el ${prettyDate(r.fecha)}; ya aparece en Seguimientos.`, "ok"); }
   catch (e) { toast(`El envío quedó registrado, pero no se pudo mover a «Primer contacto»: ${e.message}. Muévelo desde la ficha.`, "bad"); }
   after();
 }
@@ -487,7 +495,7 @@ function oppCard(L, cat) {
       h("div", { class: "opp-problem" }, h("span", { class: "opp-label" }, "Problema"), i.problema, h("span", { class: "faint opp-origin" }, ` · ${i.origen}`)),
       h("div", { class: "opp-sell" }, h("span", { class: "opp-label" }, "Le puedes vender"), h("strong", {}, m.nombre), h("span", { class: "opp-price" }, precioModulo(m)), h("div", { class: "muted" }, m.que_es)),
       h("div", { class: "opp-ask" }, h("span", { class: "opp-label" }, "Pregúntale"), `«${i.pregunta}»`)); }))
-      : h("p", { class: "muted" }, "Sin problemas detectados todavía. Cuando el cliente te cuente uno, regístralo en las notas o pide a Claude que agregue la señal."),
+      : h("p", { class: "muted" }, "Sin problemas detectados todavía. Cuando el cliente te cuente uno, regístralo en sus notas."),
     h("p", { class: "faint opp-note" }, "Precios de lanzamiento, uso interno: no van en mensajes. Si «es caro», se quita alcance, no se baja el precio."));
 }
 // Campos del CRM en palabras (para «buscado y no publicado» / «aún no consultado»).
@@ -503,6 +511,20 @@ const CONTACT_STATES = new Set(["contactado", "en_conversacion"]), DEAL_STATES =
 const daysSince = (iso) => { const t = Date.parse(iso || ""); return Number.isFinite(t) ? Math.max(0, Math.floor((Date.now() - t) / 864e5)) : null; };
 let LEAD_NAV = null;  // orden de la última lista de prospectos: anterior/siguiente en la ficha y regreso con los mismos filtros
 function replaceHash(hash) { window.history?.replaceState?.(null, "", hash); LAST_ROUTE = hash; }
+
+// Sitio web: solo el dominio, que se parte en los puntos (nunca a mitad de palabra); el enlace completo, en la ayuda.
+function siteLink(url) {
+  const host = url.replace(/^https?:\/\/(www\.)?/, "").replace(/[/?#].*$/, "");
+  const parts = host.split("."); const kids = parts.flatMap((x, i) => (i < parts.length - 1 ? [x, ".", h("wbr")] : [x]));
+  return h("a", { href: url, target: "_blank", rel: "noopener noreferrer", title: url, onclick: (e) => e.stopPropagation() }, kids);
+}
+// Tabla ancha: sombra en la columna fija al desplazar y aviso de que hay más columnas a la derecha.
+function watchScroll(wrap) {
+  const box = wrap.parentNode; if (!box || !wrap.addEventListener) return;
+  const upd = () => { const more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 4; box.classList.toggle("more-right", more); wrap.classList.toggle("scrolled", wrap.scrollLeft > 2); };
+  wrap.addEventListener("scroll", upd, { passive: true }); ON_RESIZE = upd; window.requestAnimationFrame?.(upd); setTimeout(upd, 300);
+}
+let ON_RESIZE = null;  // una sola escucha de cambio de tamaño para la vista activa
 
 views.prospectos = async (v, param, qp) => {
   if (param) return leadDetail(v, param);
@@ -529,19 +551,24 @@ views.prospectos = async (v, param, qp) => {
     h("option", { value: "" }, label), values.map((x) => h("option", { value: x, selected: f[key] === x }, map(x))));
   const body = h("tbody"); const chips = h("div", { class: "chips", role: "tablist", "aria-label": "Vistas rápidas" }); const countEl = h("span", { class: "faint result-count" });
   const cols = [["nombre_negocio", "Negocio"], ["clasificacion", "Clase"], ["puntaje_total", "Puntos", "num"], ["estado_pipeline", "Estado"],
-    ["ciudad", "Ciudad"], ["whatsapp_publico", "Contacto", "hide-sm"], ["sitio_web", "Sitio web", "hide-lg"],
-    ["proxima_accion", "Próxima acción", "hide-md"], ["lead_id", "ID", "hide-lg"]];
+    ["ciudad", "Ciudad"], ["whatsapp_publico", "Contacto", "hide-sm"], ["sitio_web", "Sitio web"],
+    ["proxima_accion", "Próxima acción"]];  // el ID va en el texto de ayuda del nombre y sigue funcionando en la búsqueda
   const inds = {};
   const ths = cols.map(([k, l, c]) => h("th", { class: `sortable ${c || ""}`, scope: "col", tabindex: "0",
     onclick: () => { sort = { k, dir: sort.k === k ? -sort.dir : (k === "puntaje_total" ? -1 : 1) }; draw(); }, onkeydown: (e) => e.key === "Enter" && e.target.click() }, l, inds[k] = h("span", { class: "sort-ind", "aria-hidden": "true" })));
   const thead = h("thead", {}, h("tr", {}, ths));
-  const search = h("input", { class: "input search", type: "search", value: f.q, placeholder: "Buscar por nombre, ciudad, teléfono, WhatsApp, correo o ID…", "aria-label": "Buscar en prospectos",
+  const search = h("input", { class: "input search", type: "search", value: f.q, placeholder: "Buscar por nombre, teléfono, correo o ID…", title: "Busca por nombre, ciudad, teléfono, WhatsApp, correo o ID", "aria-label": "Buscar en prospectos",
     oninput: (e) => { f.q = e.target.value; draw(); } });
+  // Ciudad: se escribe para filtrar (más de 70 ciudades no caben en una lista).
+  const cityInput = h("input", { class: "input city-input", type: "search", list: "dl-ciudades", value: f.ciudad, placeholder: "Ciudad…", title: "Escribe para filtrar por ciudad", "aria-label": "Filtrar por ciudad",
+    oninput: (e) => { f.ciudad = e.target.value.trim(); draw(); } });
+  const wrap = h("div", { class: "table-wrap" }, h("table", { class: "leads-table" }, thead, body));
+  const moreHint = h("p", { class: "more-hint" }, "Hay más columnas a la derecha: desliza la tabla →");
   function draw() {
     const q = norm(f.q.trim()), qd = f.q.replace(/\D/g, "");
     const base = leads.filter((L) => (!q || norm([L.lead_id, L.nombre_negocio, L.ciudad, L.telefono_publico, L.whatsapp_publico, L.email_publico, L.sitio_web].join(" ")).includes(q)
         || (qd.length >= 4 && [L.telefono_publico, L.whatsapp_publico].join(" ").replace(/\D/g, "").includes(qd)))
-      && (!f.nicho || L.nicho === f.nicho) && (!f.clase || L.clasificacion === f.clase) && (!f.estado || L.estado_pipeline === f.estado) && (!f.ciudad || L.ciudad === f.ciudad)
+      && (!f.nicho || L.nicho === f.nicho) && (!f.clase || L.clasificacion === f.clase) && (!f.estado || L.estado_pipeline === f.estado) && (!f.ciudad || norm(L.ciudad).includes(norm(f.ciudad)))
       && (!f.ids || idSet().has(L.lead_id)));
     idNote.replaceChildren(f.ids ? h("div", { class: "notice" }, h("strong", {}, `Mostrando: ${f.titulo || "selección"} `), `(${base.length}). `,
       h("button", { class: "btn sm ghost", onclick: () => { f.ids = ""; f.titulo = ""; draw(); } }, "Quitar este filtro")) : "");
@@ -553,14 +580,13 @@ views.prospectos = async (v, param, qp) => {
       inds[k].textContent = on ? (sort.dir > 0 ? " ↑" : " ↓") : ""; });
     countEl.textContent = list.length === leads.length ? `${leads.length} prospectos` : `${list.length} de ${leads.length}`;
     body.replaceChildren(...(list.length ? list.map((L) => h("tr", { onclick: () => (location.hash = `#/prospectos/${L.lead_id}`), tabindex: "0", onkeydown: (e) => e.key === "Enter" && (location.hash = `#/prospectos/${L.lead_id}`) },
-      h("td", { class: "biz" }, h("strong", {}, L.nombre_negocio), h("small", {}, NICHO[L.nicho] || L.nicho, L.diag_estado ? h("span", { class: `badge diag-${L.diag_estado}` }, DIAG_LABEL[L.diag_estado]) : null)),
+      h("td", { class: "biz", title: L.nombre_negocio }, h("strong", {}, L.nombre_negocio), h("small", {}, NICHO[L.nicho] || L.nicho, " · ", h("span", { class: "mono faint" }, L.lead_id), L.diag_estado ? h("span", { class: `badge diag-${L.diag_estado}` }, DIAG_LABEL[L.diag_estado]) : null)),
       h("td", {}, badgeClass(L.clasificacion)), h("td", { class: "num" }, L.puntaje_total), h("td", { class: "nowrap" }, stateEl(L.estado_pipeline)),
       h("td", { class: "nowrap" }, L.ciudad),
-      h("td", { class: "hide-sm contact" }, L.whatsapp_publico ? h("span", {}, h("b", {}, "WA "), L.whatsapp_publico) : null,
-        L.telefono_publico && L.telefono_publico !== L.whatsapp_publico ? h("span", {}, h("b", {}, "Tel "), L.telefono_publico) : null,
-        !L.whatsapp_publico && !L.telefono_publico ? h("span", { class: "faint" }, L.email_publico || "—") : null),
-      h("td", { class: "hide-lg site" }, L.sitio_web ? h("a", { href: L.sitio_web, target: "_blank", rel: "noopener noreferrer", onclick: (e) => e.stopPropagation() }, L.sitio_web.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : h("span", { class: "faint" }, "sin sitio")),
-      h("td", { class: "hide-md muted next" }, L.proximo_seguimiento ? `${plainAction(L.proxima_accion)} · ${relDate(L.proximo_seguimiento)}` : plainAction(L.proxima_accion) || h("span", { class: "faint" }, "—")), h("td", { class: "hide-lg mono nowrap faint" }, L.lead_id)))
+      h("td", { class: "hide-sm contact", title: [L.whatsapp_publico && `WhatsApp ${L.whatsapp_publico}`, L.telefono_publico && `Teléfono ${L.telefono_publico}`, L.email_publico && `Correo ${L.email_publico}`].filter(Boolean).join(" · ") || null },
+        L.whatsapp_publico ? h("span", {}, h("b", {}, "WA "), L.whatsapp_publico) : L.telefono_publico ? h("span", {}, h("b", {}, "Tel "), L.telefono_publico) : h("span", { class: "faint" }, L.email_publico || "—")),
+      h("td", { class: "site" }, L.sitio_web ? siteLink(L.sitio_web) : h("span", { class: "faint" }, "sin sitio")),
+      h("td", { class: "muted next" }, L.proximo_seguimiento ? `${plainAction(L.proxima_accion)} · ${relDate(L.proximo_seguimiento)}` : plainAction(L.proxima_accion) || h("span", { class: "faint" }, "—"))))
       : [h("tr", {}, h("td", { colspan: cols.length }, emptyState("Ningún prospecto coincide", "Prueba con otra búsqueda, otra vista o quita algún filtro.",
           h("button", { class: "btn", onclick: () => { Object.assign(f, { vista: "todos", q: "", nicho: "", clase: "", estado: "", ciudad: "", ids: "", titulo: "" }); replaceHash("#/prospectos"); route(); } }, "Quitar filtros"))))]));
     sync(); LEAD_NAV = { ids: list.map((L) => L.lead_id), back: LAST_ROUTE };
@@ -575,9 +601,10 @@ views.prospectos = async (v, param, qp) => {
     idNote, chips,
     h("div", { class: "toolbar" }, search,
       sel("nicho", "Nicho", uniq("nicho"), (x) => NICHO[x] || x), sel("clase", "Clase", ["A", "B", "C", "descartado"]),
-      sel("estado", "Estado", uniq("estado_pipeline"), (x) => STATE_LABEL[x] || x), sel("ciudad", "Ciudad", uniq("ciudad")), countEl),
-    h("div", { class: "card flat" }, h("div", { class: "table-wrap" }, h("table", {}, thead, body))));
-  draw();
+      sel("estado", "Estado", uniq("estado_pipeline"), (x) => STATE_LABEL[x] || x), cityInput, h("datalist", { id: "dl-ciudades" }, uniq("ciudad").map((x) => h("option", { value: x }))), countEl),
+    legendBar(),
+    h("div", { class: "card flat table-scroll" }, wrap), moreHint);
+  draw(); watchScroll(wrap);
 };
 
 // Acción principal según el estado: lo más probable que toque hacer con este prospecto.
@@ -614,13 +641,14 @@ async function leadDetail(v, id) {
   };
   function drawTab() {
     pane.replaceChildren();
+    queueMicrotask(() => soften(pane));
     if (tab === "Resumen") pane.append(
+      controlView(L, d, reload, nextBox),
       h("div", { class: "card summary-top" }, h("div", { class: "summary-contact" }, h("h3", {}, "Contacto"),
-        h("div", { class: "contact-name" }, h("span", { class: "faint" }, "Nombre del contacto: "), L.decisor_nombre ? h("strong", {}, L.decisor_nombre) : h("span", { class: "faint" }, "sin dato"), " ",
+        h("div", { class: "contact-name" }, h("span", { class: "faint" }, "Nombre del contacto:"), " ", L.decisor_nombre ? h("strong", {}, L.decisor_nombre) : h("span", { class: "faint" }, "sin dato"), " ",
           h("button", { class: "btn sm ghost", onclick: () => editContactName(L, reload) }, L.decisor_nombre ? "Cambiar" : "Agregar")),
         contactChips(L) || h("span", { class: "faint" }, "Sin teléfono, WhatsApp ni correo publicado."),
-        L.sitio_web ? h("a", { class: "site-link", href: L.sitio_web, target: "_blank", rel: "noopener noreferrer" }, L.sitio_web.replace(/^https?:\/\/(www\.)?/, "")) : null), nextBox()),
-      diagCard(L, d, reload),
+        L.sitio_web ? h("a", { class: "site-link", href: L.sitio_web, target: "_blank", rel: "noopener noreferrer" }, L.sitio_web.replace(/^https?:\/\/(www\.)?/, "")) : null)),
       researchBox(L, d),
       oppCard(L, d.catalogo_oportunidades),
       h("div", { class: "grid cols-2", style: "margin-top:16px" },
@@ -638,9 +666,9 @@ async function leadDetail(v, id) {
     if (tab === "Auditoría") pane.append(audit
       ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Auditoría comercial"), h("span", { class: "faint" }, "HECHO = evidencia directa · HIPÓTESIS = por confirmar · NO VERIFICABLE = sin información")),
           diagnosisNotice(L, d), auditView(audit))
-      : h("div", { class: "card" }, emptyState("Sin auditoría todavía", "Este prospecto se investigó antes del sistema de auditorías. Pide en Claude Code: «haz la auditoría de " + L.lead_id + "».")));
+      : h("div", { class: "card" }, emptyState("Sin auditoría todavía", "Este prospecto se investigó antes del sistema de auditorías. Se agrega en la siguiente revisión de su investigación.")));
     if (tab === "Investigación") pane.append(evidenceCard(d.evidencia, L), h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Dossier"), d.dossier ? md(d.dossier) : emptyState("Sin dossier", "Este prospecto no tiene dossier de investigación.")));
-    if (tab === "Mensajes") pane.append(d.borradores.length ? h("div", { class: "stack" }, d.borradores.map((b) => draftCard(b, L, reload, true))) : h("div", { class: "card" }, emptyState("Sin borradores", "Claude prepara mensajes solo para leads A y B.")));
+    if (tab === "Mensajes") pane.append(d.borradores.length ? h("div", { class: "stack" }, d.borradores.map((b) => draftCard(b, L, reload, true))) : h("div", { class: "card" }, emptyState("Sin borradores", "Solo los prospectos A y B llevan mensaje.")));
     if (tab === "Historial") pane.append(h("div", { class: "grid cols-2" },
       h("div", { class: "card" }, h("h3", {}, "Interacciones"), d.interacciones.length ? h("ul", { class: "timeline" }, d.interacciones.slice().reverse().map((i) => h("li", {}, h("div", {}, h("strong", {}, INT_TIPO[i.tipo] || i.tipo), ` · ${humanize(i.resumen)}`), h("div", { class: "when" }, `${relDate(i.fecha_hora)} · ${fmtDT(i.fecha_hora)} · ${CANAL[i.canal] || i.canal} · ${i.registrado_por}`)))) : emptyState("Sin interacciones", "Aquí aparecen envíos, respuestas, llamadas y notas.")),
       h("div", { class: "card" }, h("h3", {}, "Auditoría"), d.auditoria.length ? h("ul", { class: "timeline" }, d.auditoria.slice().reverse().map((e) => h("li", {}, h("div", {}, EVENTO[e.evento] || e.evento), h("div", { class: "when" }, `${relDate(e.ts)} · ${fmtDT(e.ts)} · ${e.actor}`)))) : emptyState("Sin eventos", "Cada cambio queda registrado aquí."))));
@@ -648,21 +676,27 @@ async function leadDetail(v, id) {
   const nav = LEAD_NAV && LEAD_NAV.ids.includes(id) ? LEAD_NAV : null;
   const idx = nav ? nav.ids.indexOf(id) : -1;
   const goRel = (step) => { const n = nav?.ids[idx + step]; if (n) location.hash = `#/prospectos/${n}`; };
+  // Un solo botón principal; todo lo demás en «Más acciones». Los cambios de etapa viven solo en la sección «Cambiar etapa».
+  const primary = primaryAction(L, reload);
+  const wbSend = d.borradores.find((b) => !(b.meta?.estado || "").startsWith("no_elegible"));
+  const mi = (label, onclick, cls = "") => h("button", { class: `menu-item ${cls}`, onclick: (e) => { e.target.closest("details")?.removeAttribute("open"); onclick(); } }, label);
+  const fuItem = fuLinkBtn(L, reload, "menu-item");
   const actions = d.bloqueado ? h("div", { class: "notice bad" }, "Dado de baja / no contactar. El sistema impide cualquier cambio o reactivación.")
-    : h("div", { class: "row lead-actions" }, primaryAction(L, reload),
-      (() => { const wb = d.borradores.find((b) => !(b.meta?.estado || "").startsWith("no_elegible")); return sendableDraft(L, wb) ? h("button", { class: "btn", onclick: () => openWhatsApp(L, wb) }, "Abrir en WhatsApp") : null; })(),
-      canSendDiagnosis(L, d) ? h("button", { class: "btn", onclick: () => sendDiagnosis(L, d, reload) }, "Enviar diagnóstico") : null,
-      d.diagnostico ? h("a", { class: "btn", href: d.diagnostico.url, target: "_blank", rel: "noopener", title: "Abre el diagnóstico en otra pestaña; ahí está el botón «Descargar PDF»" }, "Diagnóstico (PDF)") : null,
-      transitionSelect(L, d.transiciones, reload),
-      jumpsFor(L).map((k) => h("button", { class: "btn", onclick: async () => { const pp = await api("/api/pipeline"); jumpTo(L, k, pp.transiciones, reload); } }, JUMP[k][0])),
+    : h("div", { class: "row lead-actions" }, primary,
+      pendingFor(d).some((x) => !x.bloqueado) ? h("button", { class: "btn", onclick: () => approveAllPending(L.lead_id, reload) }, icon("check"), "Aprobar todo lo pendiente") : null,
       h("details", { class: "menu" }, h("summary", { class: "btn" }, "Más acciones"),
         h("div", { class: "menu-list" },
-          L.estado_pipeline === "pendiente_aprobacion" ? [h("button", { class: "menu-item", onclick: () => approveLead(L, reload) }, "Aprobar para uso humano"), h("button", { class: "menu-item", onclick: () => requestChanges(L, reload) }, "Pedir cambios")] : null,
-          FINALS.includes(L.estado_pipeline) ? null : h("button", { class: "menu-item", onclick: () => editNext(L, reload) }, "Próxima acción"),
-          h("button", { class: "menu-item", onclick: () => editContact(L, reload) }, "Editar contacto"),
-          h("button", { class: "menu-item", onclick: () => logInteraction(L, reload) }, "Registrar interacción"),
+          L.estado_pipeline === "pendiente_aprobacion" ? [mi("Aprobar para uso humano", () => approveLead(L, reload)), mi("Pedir cambios", () => requestChanges(L, reload))] : null,
+          sendableDraft(L, wbSend) ? mi("Abrir en WhatsApp", () => openWhatsApp(L, wbSend)) : null,
+          canSendDiagnosis(L, d) ? mi("Enviar diagnóstico", () => sendDiagnosis(L, d, reload)) : null,
+          d.diagnostico ? h("a", { class: "menu-item", href: d.diagnostico.url, target: "_blank", rel: "noopener", title: "Abre el diagnóstico en otra pestaña; ahí está el botón «Descargar PDF»" }, "Diagnóstico (PDF)") : null,
+          fuItem && fuItem.tagName !== "SPAN" ? fuItem : null,
           h("div", { class: "menu-sep" }),
-          h("button", { class: "menu-item danger", onclick: () => optOut(L, reload) }, "Registrar baja"))));
+          FINALS.includes(L.estado_pipeline) ? null : mi("Próxima acción", () => editNext(L, reload)),
+          mi("Editar contacto", () => editContact(L, reload)),
+          primary?.textContent === "Registrar interacción" ? null : mi("Registrar interacción", () => logInteraction(L, reload)),
+          h("div", { class: "menu-sep" }),
+          mi("Registrar baja", () => optOut(L, reload), "danger"))));
   v.append(h("div", { class: "detail-top" }, h("a", { href: nav?.back || "#/prospectos", class: "back-link" }, "← Prospectos"),
       nav ? h("div", { class: "rv-nav" }, h("span", { class: "faint" }, `${idx + 1} de ${nav.ids.length}`),
         h("button", { class: "btn ghost icon-btn", "aria-label": "Prospecto anterior (K)", title: "Anterior (K)", disabled: idx <= 0, onclick: () => goRel(-1) }, "‹"),
@@ -672,6 +706,129 @@ async function leadDetail(v, id) {
         h("span", { class: "muted" }, [L.ciudad, NICHO[L.nicho] || L.nicho].filter(Boolean).join(" · ")), h("span", { class: "mono faint" }, L.lead_id))), actions), tabBar, pane);
   VIEW_KEYDOWN = (e) => { if (e.key === "j" || e.key === "J") goRel(1); else if (e.key === "k" || e.key === "K") goRel(-1); };
   drawTab();
+}
+// En la ficha, el único botón azul sólido es el de arriba; los de cada sección quedan suaves (siguen siendo el paso sugerido de esa sección).
+function soften(el) { (el.querySelectorAll?.(".btn") || []).forEach((b) => { if (b.classList.contains("primary")) { b.classList.remove("primary"); b.classList.add("soft"); } }); return el; }
+
+// ---------------------------------------------------------------- control por prospecto: aprobar, enviar, registrar y seguir desde la ficha
+const PEND_FU = ["borrador_listo", "pendiente_aprobacion"];  // seguimientos con texto listo que esperan aprobación humana
+const draftLabel = (b) => (/-diagnostico\.md$/.test(b.archivo || "") ? "Mensaje del diagnóstico" : /-inicial\.md$/.test(b.archivo || "") ? "Mensaje inicial" : "Mensaje");
+// Todo lo que este contacto tiene por aprobar: su(s) borrador(es) de primer contacto y los seguimientos con texto listo.
+function pendingFor(d) {
+  const L = d.lead; const out = [];
+  if (L.estado_pipeline === "pendiente_aprobacion")
+    for (const b of d.borradores || []) if (!(b.meta?.estado || "").startsWith("no_elegible"))
+      out.push({ kind: "borrador", label: draftLabel(b), canal: b.meta?.canal || L.canal_preferido, bloqueado: (b.meta?.compliance || "").startsWith("bloq"), b });
+  for (const f of d.seguimientos || []) if (PEND_FU.includes(f.estado))
+    out.push({ kind: "fu", label: `Seguimiento ${f.numero_seguimiento}${FU_NAME[f.numero_seguimiento] ? ` (${FU_NAME[f.numero_seguimiento]})` : ""}`, canal: f.canal, f });
+  return out;
+}
+const canalName = (c) => CANAL[c] || (c ? c.replace(/_/g, " ") : "canal sin definir");
+// «Aprobar todo lo pendiente de este contacto»: muestra cuántos y de qué canal antes de aprobar. Aprobar no envía nada.
+async function approveAllPending(id, after) {
+  let d; try { d = await api(`/api/leads/${id}`); } catch (e) { return toast(humanize(e.message), "bad"); }
+  delete LEAD_CACHE[id];
+  const items = pendingFor(d); const ok = items.filter((x) => !x.bloqueado); const blocked = items.length - ok.length;
+  if (!items.length) return toast(`${d.lead.nombre_negocio} no tiene mensajes pendientes por aprobar.`);
+  if (!ok.length) return toast("Cumplimiento bloqueó lo pendiente de este contacto. Revisa sus observaciones o pide cambios.", "bad");
+  if (!isWorker() && !who() && !(await askName())) return;
+  const por = isWorker() ? SESSION.nombre : who();
+  const r = await modal({ title: `Aprobar ${ok.length} mensaje${ok.length === 1 ? "" : "s"} de ${d.lead.nombre_negocio}`,
+    text: `Se aprobará${ok.length === 1 ? "" : "n"}:\n${ok.map((x) => `• ${x.label} · ${canalName(x.canal)}`).join("\n")}`
+      + (blocked ? `\n\n${blocked} más no se aprueba${blocked === 1 ? "" : "n"} porque cumplimiento lo${blocked === 1 ? "" : "s"} bloqueó.` : "")
+      + `\n\nQuedan listos para que una persona los envíe desde su cuenta${isWorker() ? `, aprobados por ${por}` : ""}. Nada se envía solo.`,
+    checks: ["Revisé cada uno de estos mensajes."], confirm: `Aprobar ${ok.length === 1 ? "" : `los ${ok.length}`}`.trim() });
+  if (!r) return;
+  let n = 0;
+  const drafts = ok.filter((x) => x.kind === "borrador");
+  if (drafts.length) { try { await api(`/api/leads/${id}/approve`, { aprobado_por: por }); n += drafts.length; } catch (e) { toast(humanize(e.message), "bad"); } }
+  for (const x of ok.filter((y) => y.kind === "fu")) {
+    try { await api(`/api/followups/${x.f.seguimiento_id}/status`, { estado: "aprobado", nota: `Aprobado por ${por}` }); n++; }
+    catch (e) { toast(`${x.label}: ${humanize(e.message)}`, "bad"); }
+  }
+  if (n) toast(`${n} aprobado${n === 1 ? "" : "s"} de ${d.lead.nombre_negocio}. Nada fue enviado.`, "ok");
+  after(n);
+}
+// Botón hacia el seguimiento del prospecto. Sin fecha: lo programa con sus datos ya cargados. Antes de enviar el primer mensaje
+// no hay seguimiento que programar: se programa solo al marcarlo como enviado.
+function fuLinkBtn(L, reload, cls = "btn") {
+  if (FINALS.includes(L.estado_pipeline)) return null;
+  if (L.proximo_seguimiento) return h("a", { class: cls, href: `#/seguimientos/${L.lead_id}` }, "Ir a seguimiento");
+  if (NEEDS_DATE.has(L.estado_pipeline)) return h("button", { class: cls, onclick: () => scheduleFu(L, reload) }, "Programar seguimiento");
+  return h("span", { class: "faint fu-hint" }, "El seguimiento se programa solo al marcar el mensaje como enviado.");
+}
+async function scheduleFu(L, reload) {
+  const fu1 = L.estado_pipeline === "contactado";
+  const r = await modal({ title: `Programar seguimiento: ${L.nombre_negocio}`, text: "Qué sigue y cuándo. Después te llevo a Seguimientos con su texto listo para copiar.",
+    fields: [{ name: "proxima_accion", label: "Próxima acción", required: true, value: plainAction(L.proxima_accion) || (fu1 ? "Enviar seguimiento 1 (FU1) si no responde" : "") },
+      { name: "fecha", label: "Fecha (día hábil; domingos y festivos se rechazan)", type: "date", required: true, value: addBizDays(todayStr(), fu1 ? 3 : 1) }], confirm: "Programar" });
+  if (!r) return;
+  try { await api(`/api/leads/${L.lead_id}/next`, { proxima_accion: r.proxima_accion, proximo_seguimiento: r.fecha, nota: "Seguimiento programado desde la ficha" }); }
+  catch (e) { return toast(humanize(e.message), "bad"); }
+  delete LEAD_CACHE[L.lead_id]; toast(`Seguimiento programado para el ${prettyDate(r.fecha)}.`, "ok");
+  location.hash = `#/seguimientos/${L.lead_id}`;
+}
+// Plantillas de seguimiento (templates/outreach/follow-up-messages.md): se piden una vez por sesión.
+let FU_SECS = null;
+const fuSecs = () => (FU_SECS ||= api("/api/followups").then((s) => fuSections(s.plantillas)).catch((e) => { FU_SECS = null; throw e; }));
+const SENT_TIPOS = ["mensaje_inicial", "seguimiento", "llamada"];
+const fuSentCount = (ints) => (ints || []).filter((i) => i.direccion === "saliente" && ["seguimiento", "llamada"].includes(i.tipo) && !String(i.resumen || "").startsWith("Diagnóstico enviado")).length;
+// Vista de control (pestaña Resumen): estado → por aprobar → enviados → seguimiento → diagnóstico → cambio de etapa.
+function controlView(L, d, reload, nextBox) {
+  const ints = d.interacciones || [];
+  const last = ints.filter((i) => [...SENT_TIPOS, "respuesta_lead"].includes(i.tipo)).map((i) => i.fecha_hora).sort().pop();
+  const step = (n, title, ...kids) => h("section", { class: "card ctl-step" }, h("div", { class: "card-head" }, h("h3", {}, title)), ...kids);  // el número se pone al final, según las secciones que haya
+  // 1. Estado actual
+  const s1 = step(1, "Estado actual",
+    h("dl", { class: "kv ctl-kv" }, [["Etapa", stateEl(L.estado_pipeline)], ["Clase", badgeClass(L.clasificacion)], ["Puntos", `${L.puntaje_total || 0} de 100`],
+      ["Canal", canalName(L.canal_preferido)], ["Último contacto", last ? `${relDate(last)} (${prettyDate(last.slice(0, 10))})` : h("span", { class: "faint" }, "Sin contacto todavía")]]
+      .map(([k, val]) => [h("dt", {}, k), h("dd", {}, val)])),
+    nextBox() || h("p", { class: "faint" }, "Prospecto cerrado: ya no lleva próxima acción."));
+  // 2. Por aprobar
+  const pend = pendingFor(d); const okN = pend.filter((x) => !x.bloqueado).length;
+  const wb = (d.borradores || []).find((b) => !(b.meta?.estado || "").startsWith("no_elegible"));
+  const wbText = wb ? [wb.asunto && !/^No aplica/.test(wb.asunto) ? `Asunto: ${wb.asunto}` : "", wb.mensaje].filter(Boolean).join("\n\n") : "";
+  const s2 = step(2, "Mensajes por aprobar",
+    pend.length ? [h("ul", { class: "ctl-list" }, pend.map((x) => h("li", {}, h("strong", {}, x.label), h("span", { class: "badge info" }, canalName(x.canal)),
+        x.bloqueado ? h("span", { class: "badge bad" }, "Bloqueado por cumplimiento") : null, x.b ? h("small", { class: "faint" }, preview(x.b.mensaje, 120)) : null))),
+      h("div", { class: "row" }, okN ? h("button", { class: "btn primary", onclick: () => approveAllPending(L.lead_id, reload) }, icon("check"), "Aprobar todo lo pendiente de este contacto") : null,
+        L.estado_pipeline === "pendiente_aprobacion" ? h("a", { class: "btn", href: `#/mensajes/${L.lead_id}` }, "Revisar uno por uno") : null)]
+    : L.estado_pipeline === "aprobado" && wb ? [h("p", {}, "Aprobado y listo para enviar. Mándalo desde tu cuenta y luego márcalo como enviado: el CRM anota la fecha y programa el primer seguimiento solo."),
+      h("div", { class: "row" }, sendableDraft(L, wb) ? h("button", { class: "btn", onclick: () => openWhatsApp(L, wb) }, "Abrir en WhatsApp") : null,
+        h("button", { class: "btn", onclick: () => copyText(wbText, "Mensaje copiado. Recuerda: lo envía una persona desde su cuenta.") }, "Copiar mensaje"),
+        h("button", { class: "btn primary", onclick: () => markSent(L, reload, wb.meta?.canal) }, icon("check"), "Ya lo envié"))]
+    : h("p", { class: "faint" }, "Nada pendiente por aprobar."));
+  // 3. Enviados
+  const sent = ints.filter((i) => i.direccion === "saliente" && SENT_TIPOS.includes(i.tipo)).slice().reverse();
+  const s3 = step(3, "Mensajes enviados",
+    sent.length ? h("ul", { class: "timeline" }, sent.map((i) => h("li", {}, h("div", {}, h("strong", {}, INT_TIPO[i.tipo] || i.tipo), ` · ${canalName(i.canal)}`),
+      h("div", { class: "when" }, `${prettyDate(i.fecha_hora.slice(0, 10))} a las ${fmtDT(i.fecha_hora).slice(11)} · ${relDate(i.fecha_hora)} · ${String(i.registrado_por || "").replace(/^[a-z]+:/, "")}`))))
+    : h("p", { class: "faint" }, "Todavía no se le ha enviado nada."));
+  // 4. Seguimiento programado (con su texto ya resuelto)
+  const plan = fuPlan(L.canal_preferido); const fuStep = L.estado_pipeline === "contactado" ? plan[fuSentCount(ints)] : null;
+  const textBox = h("div");
+  if (fuStep && L.proximo_seguimiento) { textBox.append(h("div", { class: "faint" }, "Preparando el texto…"));
+    fuSecs().then((secs) => textBox.replaceChildren(h("p", {}, h("strong", {}, `Texto del ${stepName(L.canal_preferido, fuStep)} (paso ${plan.indexOf(fuStep) + 1} de ${plan.length})`)), fuComposer(secs, L.canal_preferido, fuStep, d)))
+      .catch((e) => textBox.replaceChildren(h("div", { class: "bad-text" }, `No se pudo preparar el texto: ${humanize(e.message)}`))); }
+  const venc = L.proximo_seguimiento && L.proximo_seguimiento < todayStr();
+  const s4 = step(4, "Seguimiento programado",
+    L.proximo_seguimiento && !FINALS.includes(L.estado_pipeline)
+      ? h("div", { class: `ctl-when ${venc ? "late" : ""}` }, h("strong", {}, `${prettyDate(L.proximo_seguimiento)[0].toUpperCase()}${prettyDate(L.proximo_seguimiento).slice(1)}`),
+          h("span", { class: venc ? "bad-text" : "muted" }, ` · ${venc ? dueText(L.proximo_seguimiento) : relDate(L.proximo_seguimiento)}`), h("div", { class: "muted" }, plainAction(L.proxima_accion)))
+      : h("p", { class: "faint" }, FINALS.includes(L.estado_pipeline) ? "Prospecto cerrado: sin seguimientos." : "Sin seguimiento programado."),
+    textBox,
+    h("div", { class: "row fu-gap" }, fuLinkBtn(L, reload), L.proximo_seguimiento && !FINALS.includes(L.estado_pipeline) ? h("button", { class: "btn ghost", onclick: () => editNext(L, reload) }, "Cambiar fecha") : null));
+  // 5. Diagnóstico en PDF
+  const dc = diagCard(L, d, reload);
+  const s5 = dc ? (dc.classList.add("ctl-step"), dc) : null;
+  // 6. Cambio de etapa (los mismos botones de siempre)
+  const jumps = d.bloqueado ? [] : jumpsFor(L);
+  const s6 = jumps.length || (d.transiciones || []).some((t) => t !== "aprobado") && !d.bloqueado ? step(6, "Cambiar etapa",
+    h("div", { class: "row" }, jumps.map((k) => h("button", { class: "btn", onclick: async () => { const pp = await api("/api/pipeline"); jumpTo(L, k, pp.transiciones, reload); } }, JUMP[k][0])),
+      transitionSelect(L, d.transiciones, reload))) : null;
+  const secs = [s1, s2, s3, s4, s5, s6].filter(Boolean);
+  secs.forEach((x, i) => x.querySelector("h3")?.prepend(h("span", { class: "ctl-n" }, i + 1)));
+  return h("div", { class: "ctl" }, secs);
 }
 
 // Nombre de la persona con la que se habla (para el saludo de los seguimientos), siempre con de dónde se supo.
@@ -708,7 +865,7 @@ function diagCard(L, d, reload) {
   const pdf = d.diagnostico ? h("a", { class: "btn primary btn-lg", href: d.diagnostico.url, target: "_blank", rel: "noopener" }, "Abrir y descargar PDF") : null;
   const reply = h("button", { class: "btn btn-lg", onclick: () => logInteraction(L, reload) }, "Registrar su respuesta");
   const what = {
-    falta: [`Aún no hay diagnóstico para este negocio. Pide en Claude Code: «arma el diagnóstico visual de ${L.lead_id}».`, []],
+    falta: ["Aún no hay diagnóstico para este negocio. Se prepara para todos los prospectos A y B.", []],
     listo: canSendDiagnosis(L, d) ? ["Contestó y está en conversación: mándale el PDF por el mismo canal con un mensaje corto.", [pdf, h("button", { class: "btn btn-lg", onclick: () => sendDiagnosis(L, d, reload) }, "Enviar y registrar")]]
       : ["Ya está listo. Se manda cuando el prospecto conteste y acepte recibirlo; cuando conteste, registra su respuesta.", [pdf, reply]],
     enviado: [`Se lo mandaste ${relDate(st.sent)}. Esperando su respuesta.`, [pdf, reply]],
@@ -737,13 +894,13 @@ function researchBox(L, d) {
         h("div", { class: "row fu-gap" }, L.estado_pipeline === "pendiente_aprobacion" ? h("a", { class: "btn primary", href: `#/mensajes/${L.lead_id}` }, "Revisar y aprobar") : null,
           L.estado_pipeline === "aprobado" ? h("a", { class: "btn primary", href: `#/mensajes/${L.lead_id}` }, "Ir a enviarlo") : null,
           h("button", { class: "btn", onclick: () => copyText(b.mensaje, "Mensaje copiado.") }, "Copiar"))]
-        : emptyState("Aún no hay mensaje", L.clasificacion === "C" ? "Los prospectos clase C no llevan mensaje." : `Pide en Claude Code: «prepara el mensaje de ${L.lead_id}».`)));
+        : emptyState("Aún no hay mensaje", L.clasificacion === "C" ? "Los prospectos clase C no llevan mensaje." : "Su mensaje se prepara en la rutina diaria y aparece aquí para que lo apruebes.")));
 }
 // Diagnóstico visual (cloudflare/src/diagnostico.js): página para el cliente que se descarga en PDF y se envía a mano.
 function diagnosisNotice(L, d) {
   if (d.diagnostico) return h("div", { class: "notice safe", style: "margin-bottom:12px" }, `Diagnóstico visual listo (versión ${d.diagnostico.version}, ${fmtDT(d.diagnostico.actualizado)}). `,
     h("a", { href: d.diagnostico.url, target: "_blank", rel: "noopener" }, "Ver diagnóstico y descargar PDF"));
-  return h("div", { class: "notice", style: "margin-bottom:12px" }, `Sin diagnóstico visual todavía. Pide en Claude Code: «arma el diagnóstico visual de ${L.lead_id}».`);
+  return h("div", { class: "notice", style: "margin-bottom:12px" }, "Sin diagnóstico visual todavía. Se prepara para todos los prospectos A y B.");
 }
 // Auditoría comercial: sección «## 10. Auditoría comercial» del dossier (hasta la siguiente sección numerada).
 function auditSection(dossier) {
@@ -776,6 +933,15 @@ function evidenceCard(ev, L) {
 const PHASES = [["Preparación", ["calificado", "mensaje_borrador"]], ["Aprobación", ["pendiente_aprobacion", "aprobado"]], ["Contacto", ["contactado", "en_conversacion"]],
   ["Oportunidad", ["interesado", "reunion_agendada", "demo_realizada"]], ["Cierre", ["propuesta_enviada", "negociacion"]]];
 const money = (n) => `$${Math.round(n).toLocaleString("es-MX")}`;
+// Qué hacer cuando una fase está vacía.
+const EMPTY_PHASE = {
+  Preparación: ["Nada por preparar.", "Los prospectos nuevos A y B aparecen aquí hasta que su mensaje esté listo."],
+  Aprobación: ["Nada por aprobar ni enviar.", "Cuando haya mensajes listos, los revisas en «Aprobar mensajes»."],
+  Contacto: ["Nadie en contacto todavía.", "Cuando envíes un mensaje aprobado y lo marques como enviado, aparece aquí."],
+  Oportunidad: ["Pasa tu primer prospecto a Oportunidad.", "Cuando alguien conteste con interés, usa «Más → Pasar a Oportunidad» en su tarjeta o arrástrala aquí."],
+  Cierre: ["Sin propuestas todavía.", "Aquí llegan los prospectos a los que ya les enviaste propuesta. Usa «Pasar a Cierre» cuando la mandes."],
+};
+const emptyPhase = (name) => { const [t, x] = EMPTY_PHASE[name] || ["Vacío.", "Arrastra aquí un prospecto."]; return [h("strong", {}, t), x]; };
 // Avance natural de cada estado (lo que se ofrece como botón principal). Solo transiciones válidas del esquema.
 const FORWARD = { mensaje_borrador: ["pendiente_aprobacion"], pendiente_aprobacion: ["aprobado"], aprobado: ["contactado"], contactado: ["en_conversacion"],
   en_conversacion: ["interesado"], interesado: ["reunion_agendada"], reunion_agendada: ["demo_realizada"], demo_realizada: ["propuesta_enviada"], propuesta_enviada: ["ganado", "negociacion"], negociacion: ["ganado"], pausado: ["en_conversacion"] };
@@ -851,7 +1017,7 @@ views.pipeline = async (v) => {
       h("div", { class: "k-state" }, stateEl(L.estado_pipeline)),
       L.proximo_seguimiento ? h("div", { class: "k-next" }, h("span", { class: venc ? "bad-text" : "" }, `Programado: ${venc ? dueText(L.proximo_seguimiento) : relDate(L.proximo_seguimiento)}`), accion ? h("span", { class: "faint" }, ` · ${accion}`) : null) : null,
       h("div", { class: "faint k-last" }, L.ultimo_contacto ? `Último contacto real: ${relDate(L.ultimo_contacto)}` : "Sin contacto todavía"),
-      L.estado_pipeline === "calificado" ? h("div", { class: "faint k-last" }, L.clasificacion === "C" ? "Clase C: no lleva mensaje." : `Pide en Claude Code: «prepara el mensaje de ${L.lead_id}».`) : null,
+      L.estado_pipeline === "calificado" ? h("div", { class: "faint k-last" }, L.clasificacion === "C" ? "Clase C: no lleva mensaje." : "Su mensaje todavía no está listo.") : null,
       L.opt_out === "true" ? null : h("div", { class: "k-acts" }, fwd.map((t, i) => h("button", { class: `btn sm ${i === 0 ? "primary" : ""}`, onclick: () => moveTo(L, t, reload) }, `${FORWARD_LABEL[t] || STATE_LABEL[t]} →`)),
         trans.filter((t) => !fwd.includes(t) && t !== "aprobado").length || jumpsFor(L).length ? h("details", { class: "menu k-more" }, h("summary", { class: "btn sm ghost" }, "Más"),
           h("div", { class: "menu-list" }, jumpsFor(L).map((k) => h("button", { class: "menu-item", onclick: () => jumpTo(L, k, p.transiciones, reload) }, JUMP[k][0])),
@@ -877,12 +1043,15 @@ views.pipeline = async (v) => {
   }
   function draw() {
     const list = filtered(); const active = list.filter((L) => inFlow.has(L.estado_pipeline)); const out = list.filter((L) => !inFlow.has(L.estado_pipeline));
-    board.replaceChildren(...PHASES.map(([name, states]) => { const items = active.filter((L) => states.includes(L.estado_pipeline));
+    // Fases en cero: columna angosta con el siguiente paso, en vez de una columna alta y vacía.
+    const counts = PHASES.map(([, states]) => active.filter((L) => states.includes(L.estado_pipeline)).length);
+    if (board.style) board.style.gridTemplateColumns = counts.map((n) => (n ? "minmax(220px, 1fr)" : "minmax(170px, .55fr)")).join(" ");
+    board.replaceChildren(...PHASES.map(([name, states], pi) => { const items = active.filter((L) => states.includes(L.estado_pipeline));
       const monto = items.reduce((n, L) => n + (+L.monto_implementacion || 0), 0); const show = expanded.has(name) ? items : items.slice(0, MAX);
-      return h("section", { class: "col", "aria-label": name, ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("drop-on"); }, ondragleave: (e) => e.currentTarget.classList.remove("drop-on"), ondrop: (e) => drop(e, name, states) },
+      return h("section", { class: `col${counts[pi] ? "" : " col-zero"}`, "aria-label": name, ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("drop-on"); }, ondragleave: (e) => e.currentTarget.classList.remove("drop-on"), ondrop: (e) => drop(e, name, states) },
         h("div", { class: "col-head" }, h("span", {}, name), h("span", { class: "n" }, items.length)),
         h("div", { class: "col-sub" }, states.map((s) => STATE_LABEL[s]).join(" · "), monto ? h("span", {}, ` · ${money(monto)}`) : null),
-        h("div", { class: "col-body" }, items.length ? show.map(card) : h("div", { class: "col-empty" }, "Arrastra aquí un prospecto"),
+        h("div", { class: "col-body" }, items.length ? show.map(card) : h("div", { class: "col-next" }, emptyPhase(name)),
           items.length > show.length ? h("button", { class: "btn sm ghost", onclick: () => { expanded.add(name); draw(); } }, `Ver ${items.length - show.length} más`) : null)); }));
     outEl.replaceChildren(out.length ? h("details", { class: "card out-flow" }, h("summary", {}, `Fuera del flujo activo (${out.length})`, h("span", { class: "faint" }, " · en pausa, ganados, perdidos, descartados y bajas")),
       h("div", { class: "out-grid" }, p.estados.filter((s) => !inFlow.has(s)).map((s) => { const items = out.filter((L) => L.estado_pipeline === s); if (!items.length) return null;
@@ -896,12 +1065,12 @@ views.pipeline = async (v) => {
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Pipeline"), h("p", {}, "Avanza cada prospecto con su botón o arrastra la tarjeta a otra fase. Si un movimiento no se puede, el CRM te dice por qué.")),
       h("a", { class: "btn", href: "#/prospectos" }, "Ver como lista")),
     h("div", { class: "pstats" }, stat("en flujo activo", p.leads.filter((L) => inFlow.has(L.estado_pipeline)).length), stat("en oportunidad o cierre", p.leads.filter((L) => DEAL_STATES.has(L.estado_pipeline)).length),
-      stat("ganados (en implementación)", ganados), stat("valor de propuestas", propuesto ? money(propuesto) : "Sin propuestas todavía")),
+      stat("ganados (en implementación)", ganados), stat(propuesto ? "valor de propuestas" : "valor de propuestas (aún no hay)", propuesto ? money(propuesto) : "$0")),
     h("div", { class: "rv-filters" }, h("input", { class: "input sm", type: "search", placeholder: "Buscar negocio…", "aria-label": "Buscar negocio", oninput: (e) => { F.q = e.target.value; draw(); } }),
       sel("clase", "Clase", [["", "Todas las clases"], ["A", "Clase A"], ["B", "Clase B"], ["C", "Clase C"]]),
       sel("canal", "Canal", [["", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["telefono", "Llamada"], ["instagram_dm", "Instagram DM"]]),
       sel("orden", "Ordenar", [["puntos", "Más puntos primero"], ["fecha", "Próxima acción más cercana"], ["contacto", "Contacto más reciente"]])),
-    board, outEl);
+    legendBar(), board, outEl);
 };
 
 // Errores de validación del candidato → qué falta y cómo arreglarlo, en palabras.
@@ -946,12 +1115,14 @@ function candidateCard(c, names, reload) {
     if (!isWorker()) return copyText(`Fusiona el candidato ${c.archivo} con el prospecto ${id}.`, "Instrucción copiada: pégala en Claude Code.");
     const ok = await modal({ title: `Fusionar con ${names[id] || id}`, text: `Se agregan al prospecto existente solo los datos que le faltan (${n.campos.length} dato${n.campos.length === 1 ? "" : "s"} y ${n.evidencias.length} hallazgo${n.evidencias.length === 1 ? "" : "s"}). Nada de lo que ya tiene se sobrescribe. El candidato sale de la revisión.`, confirm: "Fusionar" });
     if (!ok) return; try { const r2 = await api("/api/review/merge", { archivo: c.archivo, lead_id: id }); toast(`Fusionado con ${names[id] || id}: ${r2.resultado.campos.length} dato(s) y ${r2.resultado.evidencias_nuevas} hallazgo(s) nuevos.`, "ok"); reload(); } catch (e) { toast(humanize(e.message), "bad"); } };
-  const dupRow = (id, why) => h("div", { class: "dup-row" }, h("div", {}, "Es copia de ", h("a", { href: `#/prospectos/${id}` }, names[id] || id), why), diffView(id),
-    h("div", { class: "row" }, h("button", { class: `btn sm ${hasNews(id) ? "primary" : ""}`, onclick: () => merge(id) }, hasNews(id) ? "Fusionar (agregar lo nuevo)" : "Fusionar"),
-      h("button", { class: `btn sm ${hasNews(id) ? "" : "primary"}`, onclick: () => reject(`Duplicado de ${id}`) }, "Es el mismo: descartar")));
-  if (c.duplicados.length) blocks.push(h("div", { class: "notice bad dup" }, h("strong", {}, "Ya existe en el CRM."),
-    c.duplicados.map(([id, keys]) => dupRow(id, ` — tiene ${[...new Set(keys.map(([k]) => DUPKEY[k] || fieldName(k)))].join(" y ")}.`)),
-    h("div", { class: "faint" }, "Registrarlo como prospecto nuevo no se puede: comparte teléfono, correo o sitio con uno que ya existe, y el CRM no permite dos veces el mismo negocio. Fusiónalo o descártalo.")));
+  // Duplicado: un solo aviso por tarjeta y la misma acción principal que en bloque («Resolver»: fusiona si trae algo nuevo; si no, descarta).
+  const resolve = (id) => (hasNews(id) ? merge(id) : reject(`Duplicado de ${id}`));
+  const dupRow = (id, why) => h("div", { class: "dup-row" }, h("div", {}, h("strong", {}, "Ya existe en el CRM: "), "es copia de ", h("a", { href: `#/prospectos/${id}` }, names[id] || id), why), diffView(id),
+    h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: () => resolve(id), title: hasNews(id) ? "Agrega lo nuevo al prospecto y quita este candidato" : "Quita este candidato; el prospecto no cambia" },
+        hasNews(id) ? "Resolver: fusionar lo nuevo" : "Resolver: descartar"),
+      hasNews(id) ? h("button", { class: "btn sm ghost", onclick: () => reject(`Duplicado de ${id}`) }, "Descartar sin fusionar") : null));
+  if (c.duplicados.length) blocks.push(h("div", { class: "notice bad dup" },
+    c.duplicados.map(([id, keys]) => dupRow(id, ` (tiene ${[...new Set(keys.map(([k]) => DUPKEY[k] || fieldName(k)))].join(" y ")}).`))));
   else if (possible.length) blocks.push(h("div", { class: "notice warn dup" }, h("strong", {}, "Se llama igual que otro prospecto de la misma ciudad, con otra dirección."),
     possible.map(([id]) => h("div", { class: "dup-row" }, h("div", {}, "Parecido a ", h("a", { href: `#/prospectos/${id}` }, names[id] || id)), diffView(id),
       h("div", { class: "row" }, !errs.length ? h("button", { class: "btn sm primary", onclick: () => register(id) }, "Es otra sucursal: registrar") : null,
@@ -966,7 +1137,7 @@ function candidateCard(c, names, reload) {
   return h("div", { class: "card cand" },
     h("div", { class: "row cand-head" }, h("div", {}, h("strong", {}, c.nombre_negocio || c.archivo), " ", c.clasificacion ? badgeClass(c.clasificacion) : h("span", { class: "badge warn" }, "por investigar"),
         c.puntaje ? h("span", { class: "muted" }, ` ${c.puntaje} pts`) : null, c.ciudad ? h("span", { class: "muted" }, ` · ${c.ciudad}`) : null,
-        h("div", { class: "faint" }, canRegister ? "Listo para registrar." : c.duplicados.length || c.suprimido.length ? "No se puede registrar." : "Necesita un ajuste antes de registrarse.")),
+        c.duplicados.length ? null : h("div", { class: "faint" }, canRegister ? "Listo para registrar." : c.suprimido.length ? "No se puede registrar." : "Necesita un ajuste antes de registrarse.")),
       h("div", { class: "row" }, canRegister ? h("button", { class: "btn primary", onclick: () => register() }, "Registrar") : null,
         c.duplicados.length ? null : h("button", { class: "btn ghost", onclick: () => reject() }, "Descartar"))),
     blocks,
@@ -980,7 +1151,7 @@ views.investigacion = async (v) => {
   const review = r.revision.slice().sort((a, b) => (b.listo_para_registrar - a.listo_para_registrar) || (+b.puntaje || 0) - (+a.puntaje || 0));
   const ready = review.filter((c) => c.listo_para_registrar && !(c.posibles_duplicados || []).some(([, s]) => !s));
   const dups = review.filter((c) => c.duplicados.length);
-  let filtro = dups.length && dups.length >= review.length / 2 ? "dup" : "todos";
+  let filtro = ready.length ? "listos" : "todos";  // la primera impresión: lo que sí se puede registrar, no los bloqueos
   const seg = h("div", { class: "seg" }); const list = h("div", { class: "stack" });
   const groups = { todos: ["Todos", review], listos: ["Listos para registrar", ready], ajuste: ["Necesitan ajuste", review.filter((c) => !c.listo_para_registrar && !c.duplicados.length)], dup: ["Duplicados", dups] };
   const draw = () => { seg.replaceChildren(...Object.entries(groups).map(([k, [l, items]]) => h("button", { class: filtro === k ? "active" : "", onclick: () => { filtro = k; draw(); } }, `${l} (${items.length})`)));
@@ -995,9 +1166,10 @@ views.investigacion = async (v) => {
       h("p", {}, withNews.length ? `${withNews.length === 1 ? "Uno trae" : `${withNews.length} traen`} datos nuevos que conviene fusionar; ${dups.length - withNews.length === 1 ? "el otro no trae nada nuevo" : `los otros ${dups.length - withNews.length} no traen nada nuevo`}.` : "Ninguno trae datos nuevos: se pueden descartar."),
       h("div", { class: "row" },
         isWorker() && withNews.length ? h("button", { class: "btn sm primary", onclick: () => bulkRun(`Resolver los ${dups.length}`, `Se fusionan ${withNews.length} (solo se agregan los datos que le faltan al prospecto, nada se sobrescribe) y se descartan los otros ${dups.length - withNews.length}.`,
-          dups.map((c) => [c, withNews.includes(c) ? doMerge : doReject])) }, `Fusionar ${withNews.length} y descartar ${dups.length - withNews.length}`) : null,
-        h("button", { class: `btn sm ${isWorker() && withNews.length ? "" : "primary"}`, onclick: () => bulkRun(`Descartar ${dups.length} duplicados`, `Se quitan ${dups.length} candidatos de la revisión con el motivo «ya registrado como …». Los prospectos registrados no cambian.`, dups.map((c) => [c, doReject])) }, dups.length === 1 ? "Descartar el duplicado" : `Descartar los ${dups.length} duplicados`))) : null;
-    list.replaceChildren(...[bulk, ...(items.length ? items.map((c) => candidateCard(c, names, reload)) : [h("div", { class: "empty" }, "Nada en este grupo.")])].filter(Boolean)); };
+          dups.map((c) => [c, withNews.includes(c) ? doMerge : doReject])) }, `Resolver los ${dups.length} duplicados`) : null,
+        h("button", { class: `btn sm ${isWorker() && withNews.length ? "ghost" : "primary"}`, onclick: () => bulkRun(`Descartar ${dups.length} duplicados`, `Se quitan ${dups.length} candidatos de la revisión con el motivo «ya registrado como …». Los prospectos registrados no cambian.`, dups.map((c) => [c, doReject])) },
+          isWorker() && withNews.length ? "Descartar todos sin fusionar" : dups.length === 1 ? "Resolver: descartar el duplicado" : `Resolver: descartar los ${dups.length}`))) : null;
+    list.replaceChildren(...[bulk, ...(items.length ? items.map((c) => candidateCard(c, names, reload)) : [emptyState("Nada en este grupo", filtro === "listos" ? "Ningún candidato está listo todavía: revisa «Necesitan ajuste» o «Todos»." : "Prueba con otro grupo.")])].filter(Boolean)); };
   draw();
   // Evidencia por prospecto: corta, con buscador; solo prospectos con hallazgos.
   const withEv = r.leads.filter((L) => L.evidencias.length);
@@ -1015,7 +1187,7 @@ views.investigacion = async (v) => {
   drawEv();
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Investigación"), h("p", {}, "Revisa los candidatos que investigó Claude y decide cuáles entran al CRM."))),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Área de revisión (${review.length})`), review.length ? seg : null),
-      review.length ? list : h("div", { class: "empty" }, "No hay candidatos en revisión. Para investigar, pide en Claude Code: «investiga 10 dentistas en Puebla».")),
+      review.length ? list : emptyState("No hay candidatos en revisión", "Cuando termine una investigación, los candidatos nuevos aparecen aquí para que decidas cuáles entran al CRM.")),
     h("div", { class: "card fu-gap" }, h("div", { class: "card-head" }, h("h2", {}, `Evidencia por prospecto (${withEv.length})`),
         h("input", { class: "input sm", type: "search", placeholder: "Buscar negocio…", "aria-label": "Buscar en evidencia", oninput: (e) => { q = e.target.value; shown = 15; drawEv(); } })),
       h("p", { class: "faint" }, "Ábrelo para ver lo verificado y lo que falta confirmar."), evList));
@@ -1071,7 +1243,7 @@ function findingsView(evs) {
 function crmChecks(b, L) {
   const c = []; const comp = b.meta.compliance || ""; const canal = b.meta.canal || L.canal_preferido;
   c.push(L.opt_out === "true" ? ["bad", "Pidió no recibir mensajes: no se le puede escribir."] : ["ok", "No ha pedido la baja ni está en la lista de exclusión."]);
-  c.push(comp.startsWith("aprobado") ? ["ok", "La revisión de cumplimiento lo aprobó."] : comp.startsWith("bloq") ? ["bad", "La revisión de cumplimiento lo bloqueó: lee las observaciones abajo."] : ["warn", "La revisión de cumplimiento dejó observaciones: léelas abajo."]);
+  c.push(comp.startsWith("aprobado") ? ["ok", "La revisión de cumplimiento lo aprobó."] : comp.startsWith("bloq") ? ["bad", "La revisión de cumplimiento lo bloqueó: las observaciones están en su ficha."] : ["warn", "La revisión de cumplimiento dejó observaciones: están en su ficha."]);
   if (canal === "whatsapp") c.push(L.whatsapp_publico ? ["ok", `El negocio publica este WhatsApp: ${L.whatsapp_publico}.`] : ["bad", "No hay un WhatsApp publicado por el negocio."]);
   else if (canal === "email") c.push(L.email_publico ? ["ok", `El negocio publica este correo: ${L.email_publico}.`] : ["bad", "No hay un correo publicado por el negocio."]);
   else if (canal === "telefono") c.push(L.telefono_publico ? ["ok", `El negocio publica este teléfono: ${L.telefono_publico}.`] : ["bad", "No hay un teléfono publicado por el negocio."]);
@@ -1089,24 +1261,81 @@ function checksView(b, L) {
     manual.length ? h("div", { class: "checks-col" }, h("strong", {}, "Confírmalo tú antes de enviar"), h("ul", {}, manual.map((t) => h("li", { class: "chk todo" }, h("span", { class: "chk-i" }, "○"), md(humanize(t)))))) : null);
 }
 
+// ---------------------------------------------------------------- Envío rápido: una persona manda desde su cuenta; el CRM solo abre el chat con el texto y registra
+// Cola única (la misma en Hoy y en Aprobar): primero lo aprobado (solo falta mandarlo), luego lo por aprobar; dentro, más puntos primero.
+const queueRank = (b) => (draftGroup(b) === "enviar" ? 0 : draftGroup(b) === "pendientes" ? 1 : 2);
+const queueCmp = (a, b) => queueRank(a) - queueRank(b) || Number(b.lead?.puntaje_total || 0) - Number(a.lead?.puntaje_total || 0) || String(a.lead_id).localeCompare(String(b.lead_id));
+const sendQueue = (drafts) => drafts.filter((b) => queueRank(b) < 2).sort(queueCmp);
+const draftText = (b) => [b.asunto && !/^No aplica/.test(b.asunto) ? `Asunto: ${b.asunto}` : "", b.mensaje].filter(Boolean).join("\n\n");
+const openUrl = (url) => { const a = h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }); document.body.append(a); a.click(); a.remove(); };
+// «Abrir en WhatsApp»: copia el texto (respaldo) y abre el chat del número que publica el negocio con el texto escrito. Tú presionas Enviar.
+async function copyAndOpenWa(phone, text) {
+  const url = waLink(phone, text);
+  if (!url) return toast("Este prospecto no tiene un WhatsApp publicado completo.", "bad");
+  try { await navigator.clipboard.writeText(text); } catch {}
+  openUrl(url); toast("WhatsApp abierto con el mensaje escrito (también quedó copiado). Envíalo y luego presiona «Ya lo envié».", "ok");
+}
+// Botón con su atajo a la vista: «Copiar  P».
+const kbtn = (label, key, onclick, cls = "") => h("button", { class: `btn ${cls}`, onclick, title: key ? `Atajo: ${key}` : null }, label, key ? h("kbd", {}, key) : null);
+// Fecha hábil: si el servidor la rechaza por festivo o domingo, se recorre al siguiente día hábil (máximo 3 veces).
+async function onBizDay(fecha, fn) {
+  let f = fecha;
+  for (let k = 0; ; k++) {
+    try { await fn(f); return f; }
+    catch (e) { if (k < 3 && /cae en/.test(e.message)) { f = addBizDays(f, 1); continue; } throw e; }
+  }
+}
+// «Ya lo envié» de un mensaje inicial en un clic: registra el envío con fecha y hora y programa solo el Recordatorio (FU1) a 3 días hábiles.
+async function quickSent(L, canal, after) {
+  if (!isWorker() && !who() && !(await askName())) return;
+  const persona = isWorker() ? SESSION.nombre : who();
+  const c = CANALES.includes(canal) ? canal : CANALES.includes(L.canal_preferido) ? L.canal_preferido : "whatsapp";
+  try { await api(`/api/leads/${L.lead_id}/interaction`, { direccion: "saliente", tipo: "mensaje_inicial", canal: c, resumen: `Mensaje inicial aprobado enviado por ${persona}.` }); }
+  catch (e) { return toast(humanize(e.message), "bad"); }
+  try {
+    const f = await onBizDay(addBizDays(todayStr(), 3), (fecha) => api(`/api/leads/${L.lead_id}/transition`, { to: "contactado", proxima_accion: "Enviar seguimiento 1 (FU1) si no responde", proximo_seguimiento: fecha, nota: "Envío registrado desde Aprobar mensajes" }));
+    delete LEAD_CACHE[L.lead_id]; toast(`Envío registrado: ${L.nombre_negocio}. Recordatorio programado ${relDate(f)}.`, "ok");
+  } catch (e) { toast(`El envío quedó registrado, pero no se pudo programar el recordatorio: ${humanize(e.message)}. Prográmalo desde su ficha.`, "bad"); }
+  after();
+}
+// «Ya lo envié» de un seguimiento en un clic: registra el envío y programa el siguiente paso de la cadencia (o la fecha para cerrarlo).
+async function quickFuSent(a, step, plan, after) {
+  if (!isWorker() && !who() && !(await askName())) return;
+  const persona = isWorker() ? SESSION.nombre : who();
+  const next = plan[plan.indexOf(step) + 1]; const gap = next ? FU_DAY[next] - FU_DAY[step] : 2;
+  const accion = next ? `Enviar seguimiento ${next} (${FU_NAME[next]}) si no responde` : "Cerrar como perdido (sin respuesta) si no contesta";
+  const canal = CANALES.includes(a.canal) ? a.canal : "whatsapp";
+  try { await api(`/api/leads/${a.lead_id}/interaction`, { direccion: "saliente", tipo: a.canal === "telefono" ? "llamada" : "seguimiento", canal, resumen: `${stepName(a.canal, step)} (FU${step}) enviado por ${persona}.` }); }
+  catch (e) { return toast(humanize(e.message), "bad"); }
+  try {
+    const f = await onBizDay(addBizDays(todayStr(), gap), (fecha) => api(`/api/leads/${a.lead_id}/next`, { proxima_accion: accion, proximo_seguimiento: fecha, nota: `FU${step} registrado desde Seguimientos` }));
+    delete LEAD_CACHE[a.lead_id]; toast(next ? `Listo: ${a.negocio}. ${FU_NAME[next]} programada ${relDate(f)}.` : `Listo: ${a.negocio}. Si no contesta, lo cierras ${relDate(f)}.`, "ok");
+  } catch (e) { toast(`El envío quedó registrado, pero no se pudo guardar la siguiente fecha: ${humanize(e.message)}. Ajústala desde la ficha.`, "bad"); }
+  after();
+}
+// Nombre de la persona: a la vista, y si falta, marcado (no escondido) para no frenar el envío.
+const contactNameEl = (L) => (L?.decisor_nombre ? h("span", { class: "contact-who" }, h("span", { class: "faint" }, "Contacto:"), " ", h("strong", {}, L.decisor_nombre))
+  : h("span", { class: "badge warn", title: "El mensaje saluda al «equipo de…». Si sabes el nombre, agrégalo en su ficha." }, "sin nombre de contacto"));
+
 views.mensajes = async (v, param) => {
-  const [dr, td] = await Promise.all([api("/api/drafts"), api("/api/today").catch(() => null)]);
-  let all = dr.borradores; let aprobadosHoy = td?.racha?.aprobados_hoy || 0;
+  const [dr, td, sm] = await Promise.all([api("/api/drafts"), api("/api/today").catch(() => null), api("/api/summary").catch(() => null)]);
+  let all = dr.borradores; let aprobadosHoy = td?.racha?.aprobados_hoy || 0; let enviadosHoy = sm?.objetivo?.hoy ?? td?.racha?.enviados_hoy ?? 0; const meta = sm?.objetivo?.meta;
   const count = (g) => all.filter((b) => draftGroup(b) === g).length;
-  let tab = param ? (draftGroup(all.find((b) => b.lead_id === param) || {}) || "todos") : count("pendientes") ? "pendientes" : count("enviar") ? "enviar" : "todos";
-  if (tab === "otros") tab = "todos";
+  // Una sola cola: aprobar → abrir → «Ya lo envié» → siguiente, sin cambiar de pestaña. «Por aprobar» y «Listos» quedan como filtros.
+  let tab = "cola";
   let sel = param ? all.find((b) => b.lead_id === param)?.archivo : null;
+  const pinned = sel && queueRank(all.find((b) => b.archivo === sel)) === 2 ? sel : null;  // enlace directo a un mensaje que ya salió de la cola
   const F = { canal: "todos", clase: "todas", min: 0 }; const marked = new Set();
-  const tabs = h("div", { class: "seg", role: "tablist", "aria-label": "Filtrar borradores" });
+  const tabs = h("div", { class: "seg", role: "tablist", "aria-label": "Qué mostrar" });
   const filters = h("div", { class: "rv-filters" });
   const stats = h("div", { class: "rv-stats" });
-  const listEl = h("ul", { class: "rv-list", role: "listbox", "aria-label": "Borradores" });
+  const listEl = h("ul", { class: "rv-list", role: "listbox", "aria-label": "Cola de mensajes" });
   const batch = h("div", { class: "rv-batch" });
   const detail = h("section", { class: "rv-detail", "aria-live": "polite" });
   const canalKey = (b) => { const c = b.meta.canal || b.lead?.canal_preferido; return ["whatsapp", "facebook_messenger", "email"].includes(c) ? c : "otro"; };
-  const shown = () => all.filter((b) => (tab === "todos" || draftGroup(b) === tab) && (F.canal === "todos" || canalKey(b) === F.canal)
-      && (F.clase === "todas" || b.lead?.clasificacion === F.clase) && Number(b.lead?.puntaje_total || 0) >= F.min)
-    .sort((a, b) => Number(b.lead?.puntaje_total || 0) - Number(a.lead?.puntaje_total || 0));
+  const inTab = (b) => (tab === "cola" ? queueRank(b) < 2 : draftGroup(b) === tab) || b.archivo === pinned;
+  const shown = () => all.filter((b) => inTab(b) && (F.canal === "todos" || canalKey(b) === F.canal)
+      && (F.clase === "todas" || b.lead?.clasificacion === F.clase) && Number(b.lead?.puntaje_total || 0) >= F.min).sort(queueCmp);
   async function refresh(keepIndex) {
     const idx = shown().findIndex((b) => b.archivo === sel);
     all = (await api("/api/drafts")).borradores; refreshCounts();
@@ -1120,10 +1349,10 @@ views.mensajes = async (v, param) => {
     if (focusDetail && window.matchMedia?.("(max-width: 1100px)").matches) detail.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
   function move(step) { const list = shown(); const i = list.findIndex((b) => b.archivo === sel); const n = list[Math.min(list.length - 1, Math.max(0, i + step))]; if (n) select(n.archivo); }
-  // Aprobar en un clic: queda registrado a nombre de la persona de la sesión y se pasa al siguiente. No envía nada.
+  // Aprobar en un clic: queda a nombre de la persona de la sesión y el mismo prospecto pasa a «listo para enviar» en esta pantalla. No envía nada.
   async function approveNow(L, after) {
     if (!isWorker() && !who() && !(await askName())) return;
-    try { await api(`/api/leads/${L.lead_id}/approve`, { aprobado_por: isWorker() ? SESSION.nombre : who() }); aprobadosHoy++; marked.delete(L.lead_id); toast(`Aprobado: ${L.nombre_negocio}. Nada fue enviado.`, "ok"); after(); }
+    try { await api(`/api/leads/${L.lead_id}/approve`, { aprobado_por: isWorker() ? SESSION.nombre : who() }); aprobadosHoy++; marked.delete(L.lead_id); toast(`Aprobado: ${L.nombre_negocio}. Ahora mándalo desde tu cuenta.`, "ok"); after(); }
     catch (e) { toast(e.message, "bad"); }
   }
   async function approveMarked() {
@@ -1136,82 +1365,90 @@ views.mensajes = async (v, param) => {
     for (const b of items) { try { await api(`/api/leads/${b.lead_id}/approve`, { aprobado_por: isWorker() ? SESSION.nombre : who() }); n++; aprobadosHoy++; marked.delete(b.lead_id); } catch (e) { toast(`${b.lead.nombre_negocio}: ${e.message}`, "bad"); } }
     toast(`${n} aprobado${n === 1 ? "" : "s"}. Nada fue enviado.`, "ok"); refresh();
   }
+  // Acciones del prospecto seleccionado (botones y atajos usan las mismas).
+  let ACT = {};
   const chip = (label, on, onclick) => h("button", { class: `chip${on ? " active" : ""}`, onclick }, label);
   function draw() {
     const list = shown();
     if (!list.find((b) => b.archivo === sel)) sel = list[0]?.archivo || null;
-    stats.replaceChildren(h("span", {}, h("strong", {}, count("pendientes")), " por aprobar"), h("span", {}, h("strong", {}, count("enviar")), " listos para enviar"),
-      h("span", { class: "rv-today" }, h("strong", {}, aprobadosHoy), ` aprobado${aprobadosHoy === 1 ? "" : "s"} hoy`));
-    tabs.replaceChildren(...[["pendientes", "Por aprobar"], ["enviar", "Listos para enviar"], ["todos", "Todos"]].map(([k, l]) =>
-      h("button", { role: "tab", "aria-selected": String(tab === k), class: tab === k ? "active" : "", onclick: () => { tab = k; sel = null; draw(); } }, `${l} (${k === "todos" ? all.length : count(k)})`)));
+    stats.replaceChildren(h("span", {}, h("strong", {}, count("enviar")), " listos para enviar"), h("span", {}, h("strong", {}, count("pendientes")), " por aprobar"),
+      h("span", { class: "rv-today" }, h("strong", {}, enviadosHoy), meta ? ` de ${meta} enviados hoy (meta del día)` : " enviados hoy"));
+    tabs.replaceChildren(...[["cola", "Cola de envío", count("enviar") + count("pendientes")], ["enviar", "Listos para enviar", count("enviar")], ["pendientes", "Por aprobar", count("pendientes")]].map(([k, l, n]) =>
+      h("button", { role: "tab", "aria-selected": String(tab === k), class: tab === k ? "active" : "", onclick: () => { tab = k; sel = null; draw(); } }, `${l} (${n})`)));
+    const moreOn = F.min > 0;
     filters.replaceChildren(
-      h("div", { class: "chips" }, [["todos", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["otro", "Otro"]].map(([k, l]) => chip(l, F.canal === k, () => { F.canal = k; draw(); }))),
-      h("div", { class: "chips" }, [["todas", "Todas las clases"], ["A", "A"], ["B", "B"], ["C", "C"]].map(([k, l]) => chip(l, F.clase === k, () => { F.clase = k; draw(); })),
-        h("select", { class: "input sm", "aria-label": "Puntos mínimos", onchange: (e) => { F.min = Number(e.target.value); draw(); } },
-          [0, 50, 60, 70, 80].map((n) => h("option", { value: n, selected: F.min === n }, n ? `${n}+ pts` : "Cualquier puntaje")))));
-    listEl.replaceChildren(...list.map((b) => { const L = b.lead || {}; const g = draftGroup(b); const prob = problemOf(L);
+      h("div", { class: "chips", role: "group", "aria-label": "Canal" }, [["todos", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["otro", "Otro"]].map(([k, l]) => chip(l, F.canal === k, () => { F.canal = k; draw(); }))),
+      h("span", { class: "filter-sep", "aria-hidden": "true" }),
+      h("div", { class: "chips", role: "group", "aria-label": "Clase" }, [["todas", "Todas las clases"], ["A", "A"], ["B", "B"], ["C", "C"]].map(([k, l]) => chip(l, F.clase === k, () => { F.clase = k; draw(); }))),
+      h("details", { class: "menu" }, h("summary", { class: `chip${moreOn ? " active" : ""}` }, moreOn ? `Más filtros (${F.min}+ pts)` : "Más filtros"),
+        h("div", { class: "menu-list" }, h("label", { class: "muted", for: "f-min" }, "Puntos mínimos"),
+          h("select", { class: "input sm", id: "f-min", onchange: (e) => { F.min = Number(e.target.value); draw(); } },
+            [0, 50, 60, 70, 80].map((n) => h("option", { value: n, selected: F.min === n }, n ? `${n}+ pts` : "Cualquier puntaje"))))));
+    listEl.replaceChildren(...list.map((b) => { const L = b.lead || {}; const g = draftGroup(b);
       return h("li", { role: "option", tabindex: "0", "aria-selected": String(b.archivo === sel), class: `rv-item rich ${b.archivo === sel ? "on" : ""}`,
         onclick: () => select(b.archivo, true), onkeydown: (e) => e.key === "Enter" && select(b.archivo, true) },
         g === "pendientes" ? h("input", { type: "checkbox", class: "rv-mark", title: "Marcar como revisado para aprobar en lote", "aria-label": `Marcar ${L.nombre_negocio}`, checked: marked.has(b.lead_id),
-          onclick: (e) => { e.stopPropagation(); e.target.checked ? marked.add(b.lead_id) : marked.delete(b.lead_id); drawBatch(); } }) : h("span", { class: `rv-dot ${g}` }),
-        h("span", { class: "rv-main" }, h("span", { class: "rv-line" }, h("strong", {}, L.nombre_negocio || b.lead_id), badgeClass(L.clasificacion), h("span", { class: "faint" }, `${L.puntaje_total || 0} pts · ${CANAL[b.meta.canal] || b.meta.canal || "—"}`)),
-          prob ? h("small", { class: "rv-prob" }, prob) : null, h("small", { class: "rv-prev" }, preview(b.mensaje, 160)))); }));
+          onclick: (e) => { e.stopPropagation(); e.target.checked ? marked.add(b.lead_id) : marked.delete(b.lead_id); drawBatch(); } }) : h("span", { class: `rv-dot ${g}`, title: g === "enviar" ? "Aprobado: listo para enviar" : "" }),
+        h("span", { class: "rv-main" }, h("span", { class: "rv-line" }, h("strong", {}, L.nombre_negocio || b.lead_id), badgeClass(L.clasificacion)),
+          h("small", { class: "faint" }, [g === "enviar" ? "Listo para enviar" : g === "pendientes" ? "Por aprobar" : "Ya salió de la cola", CANAL[b.meta.canal] || b.meta.canal, L.ciudad].filter(Boolean).join(" · ")),
+          h("small", { class: "rv-prev", title: preview(b.mensaje, 400) }, preview(b.mensaje, 110)))); }));
     if (!list.length) listEl.append(h("li", { class: "empty" }, "Ningún mensaje con estos filtros."));
     drawBatch();
-    const b = all.find((x) => x.archivo === sel);
-    if (!b) { detail.replaceChildren(h("div", { class: "card" }, emptyState(tab === "pendientes" ? "Nada por aprobar" : tab === "enviar" ? "Nada por enviar" : "Sin borradores",
-      tab === "pendientes" ? "Ya revisaste todo. Los nuevos aparecerán aquí." : tab === "enviar" ? "Cuando apruebes un mensaje, aquí lo copias y registras el envío." : "Cuando Claude prepare mensajes para prospectos A y B, aparecerán aquí.",
-      h("a", { class: "btn", href: "#/hoy" }, "Ir a Hoy")))); return; }
+    const b = all.find((x) => x.archivo === sel); ACT = {};
+    if (!b) { detail.replaceChildren(h("div", { class: "card" }, emptyState(tab === "pendientes" ? "Nada por aprobar" : "Cola vacía",
+      tab === "pendientes" ? "Ya revisaste todo. Los nuevos aparecerán aquí." : "No hay mensajes por aprobar ni por enviar. Los nuevos aparecen aquí en cuanto estén listos.",
+      h("a", { class: "btn", href: "#/seguimientos" }, "Ir a Seguimientos")))); return; }
     const L = b.lead || {}; const g = draftGroup(b); const i = list.indexOf(b);
     const blocked = (b.meta.compliance || "").startsWith("bloq");
-    const text = [b.asunto && !/^No aplica/.test(b.asunto) ? `Asunto: ${b.asunto}` : "", b.mensaje].filter(Boolean).join("\n\n");
+    const text = draftText(b); const canal = b.meta.canal || L.canal_preferido;
     const after = () => refresh(i);
-    const actions = g === "pendientes"
-      ? [h("button", { class: "btn primary", disabled: blocked, title: blocked ? "Cumplimiento lo bloqueó" : "", onclick: () => approveNow(L, after) }, icon("check"), "Aprobar y pasar al siguiente", h("kbd", {}, "A")),
-         h("button", { class: "btn", onclick: () => requestChanges(L, after) }, "Pedir cambios", h("kbd", {}, "C")),
-         h("button", { class: "btn ghost", onclick: () => copyText(text, "Mensaje copiado.") }, "Copiar")]
-      : g === "enviar"
-      ? [sendableDraft(L, b) ? h("button", { class: "btn primary", onclick: () => openWhatsApp(L, b) }, "Abrir en WhatsApp") : null,
-         h("button", { class: `btn ${sendableDraft(L, b) ? "" : "primary"}`, onclick: () => copyText(text, "Mensaje copiado. Recuerda: lo envía una persona desde su cuenta.") }, "Copiar mensaje"),
-         h("button", { class: "btn", onclick: () => markSent(L, after) }, icon("check"), "Ya lo envié")]
-      : [h("button", { class: "btn", onclick: () => copyText(text, "Mensaje copiado.") }, "Copiar")];
+    const wa = canal === "whatsapp" && waNumber(L.whatsapp_publico);
+    const more = (...items) => h("details", { class: "menu" }, h("summary", { class: "btn ghost" }, "Más"), h("div", { class: "menu-list" }, items,
+      L.lead_id ? h("a", { class: "menu-item", href: `#/prospectos/${b.lead_id}` }, "Ver ficha completa (auditoría, notas, historial)") : null));
+    let actions;
+    if (g === "pendientes") {
+      ACT = { a: () => !blocked && approveNow(L, after), c: () => requestChanges(L, after) };
+      actions = [h("button", { class: "btn primary", disabled: blocked, title: blocked ? "Cumplimiento lo bloqueó" : "Atajo: A", onclick: ACT.a }, icon("check"), "Aprobar", h("kbd", {}, "A")),
+        kbtn("Pedir cambios", "C", ACT.c),
+        more(h("button", { class: "menu-item", disabled: blocked, onclick: () => approveAllPending(L.lead_id, (n) => { aprobadosHoy += n || 0; marked.delete(L.lead_id); after(); }) }, "Aprobar todo lo pendiente de este contacto"))];
+    } else if (g === "enviar") {
+      ACT = { p: () => copyText(text, "Mensaje copiado. Recuerda: lo envía una persona desde su cuenta."), w: wa ? () => copyAndOpenWa(L.whatsapp_publico, b.mensaje || "") : null, e: () => quickSent(L, canal, after) };
+      actions = [wa ? kbtn("Abrir en WhatsApp", "W", ACT.w, "primary") : null, kbtn("Copiar", "P", ACT.p, wa ? "" : "primary"),
+        kbtn("Ya lo envié", "E", ACT.e, "soft"), more()];
+    } else actions = [kbtn("Copiar", "P", ACT.p = () => copyText(text, "Mensaje copiado.")), more()];
     detail.replaceChildren(h("div", { class: "card rv-card" },
       h("div", { class: "rv-head" },
         h("div", { class: "rv-title" }, h("a", { href: `#/prospectos/${b.lead_id}` }, h("h2", {}, L.nombre_negocio || b.lead_id)),
-          h("div", { class: "row rv-meta" }, badgeClass(L.clasificacion), L.puntaje_total ? h("span", { class: "muted" }, `${L.puntaje_total} pts`) : null, L.ciudad ? h("span", { class: "muted" }, L.ciudad) : null,
-            h("span", { class: "badge info" }, CANAL[b.meta.canal] || b.meta.canal || "—"))),
+          h("div", { class: "row rv-meta" }, badgeClass(L.clasificacion), L.ciudad ? h("span", { class: "muted" }, L.ciudad) : null,
+            h("span", { class: "badge info" }, CANAL[canal] || canal || "—"), contactNameEl(L))),
         h("div", { class: "rv-nav" }, h("span", { class: "faint" }, `${i + 1} de ${list.length}`),
           h("button", { class: "btn ghost icon-btn", "aria-label": "Anterior (K)", title: "Anterior (K)", disabled: i <= 0, onclick: () => move(-1) }, "‹"),
           h("button", { class: "btn ghost icon-btn", "aria-label": "Siguiente (J)", title: "Siguiente (J)", disabled: i >= list.length - 1, onclick: () => move(1) }, "›"))),
       contactChips(L),
-      h("div", { class: "rv-block" }, h("h3", {}, "Qué encontró la investigación"), findingsView(b.evidencias)),
-      b.asunto ? h("div", { class: "muted rv-subject" }, h("strong", {}, "Asunto: "), b.asunto) : null,
+      g === "enviar" ? h("div", { class: "notice safe rv-step" }, h("strong", {}, "Aprobado. "), wa ? "Ábrelo en WhatsApp (el texto ya va escrito), envíalo y presiona «Ya lo envié»: pasas solo al siguiente." : "Cópialo, mándalo por " + (CANAL[canal] || "su canal") + " y presiona «Ya lo envié»: pasas solo al siguiente.")
+        : blocked ? h("div", { class: "notice bad" }, "Cumplimiento bloqueó este mensaje. Las observaciones están en su ficha. ", h("a", { href: `#/prospectos/${b.lead_id}` }, "Abrir ficha")) : null,
+      b.asunto && !/^No aplica/.test(b.asunto) ? h("div", { class: "muted rv-subject" }, h("strong", {}, "Asunto: "), b.asunto) : null,
       h("div", { class: "message" }, b.mensaje || "(sin mensaje)"),
       h("div", { class: "rv-actions" }, actions),
-      g !== "otros" ? checksView(b, L) : null,
-      b.aviso ? md(humanize(b.aviso)) : null,
-      b.auditoria ? h("details", {}, h("summary", {}, "Diagnóstico para enviar si acepta"), auditView(b.auditoria)) : null,
-      b.notas ? h("details", {}, h("summary", {}, "Notas para quien aprueba"), md(humanize(b.notas))) : null,
-      h("details", {}, h("summary", {}, "De dónde sale cada frase del mensaje"), md(b.trazabilidad)),
-      b.cumplimiento ? h("details", { open: blocked }, h("summary", {}, "Observaciones de cumplimiento"), md(humanize(b.cumplimiento))) : null,
-      b.historial ? h("details", {}, h("summary", {}, "Historial del borrador"), md(b.historial)) : null));
+      g === "pendientes" ? h("details", { class: "rv-block", open: true }, h("summary", {}, `Qué encontró la investigación (${(b.evidencias || []).length})`), findingsView(b.evidencias)) : null,
+      g === "pendientes" ? checksView(b, L) : null));
   }
   function drawBatch() {
-    batch.replaceChildren(...(tab === "pendientes" && marked.size ? [h("span", {}, `${marked.size} marcado${marked.size === 1 ? "" : "s"}`),
+    batch.replaceChildren(...(marked.size ? [h("span", {}, `${marked.size} marcado${marked.size === 1 ? "" : "s"}`),
       h("button", { class: "btn sm primary", onclick: approveMarked }, `Aprobar los ${marked.size} marcados`), h("button", { class: "btn sm ghost", onclick: () => { marked.clear(); draw(); } }, "Quitar marcas")] : []));
-    batch.hidden = !(tab === "pendientes" && marked.size);
+    batch.hidden = !marked.size;
   }
   VIEW_KEYDOWN = (e) => {
-    const b = all.find((x) => x.archivo === sel); const g = b && draftGroup(b);
-    if (e.key === "j" || e.key === "J") { e.preventDefault(); move(1); }
-    else if (e.key === "k" || e.key === "K") { e.preventDefault(); move(-1); }
-    else if ((e.key === "a" || e.key === "A") && g === "pendientes" && !(b.meta.compliance || "").startsWith("bloq")) { e.preventDefault(); approveNow(b.lead, () => refresh(shown().indexOf(b))); }
-    else if ((e.key === "c" || e.key === "C") && g === "pendientes") { e.preventDefault(); requestChanges(b.lead, () => refresh()); }
+    const k = e.key.toLowerCase();
+    if (k === "j") { e.preventDefault(); move(1); }
+    else if (k === "k") { e.preventDefault(); move(-1); }
+    else if (ACT[k]) { e.preventDefault(); ACT[k](); }
   };
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Aprobar mensajes"),
       h("p", {}, "Aprobar no envía nada: tú lo mandas desde tu cuenta."), stats), tabs),
     filters,
-    h("div", { class: "review" }, h("div", { class: "card flat rv-side" }, batch, listEl, h("div", { class: "rv-keys faint" }, h("kbd", {}, "J"), h("kbd", {}, "K"), " moverse · ", h("kbd", {}, "A"), " aprobar · ", h("kbd", {}, "C"), " cambios")), detail));
+    h("div", { class: "review" }, h("div", { class: "card flat rv-side" }, batch, listEl, h("div", { class: "rv-keys" },
+      h("kbd", {}, "J"), h("kbd", {}, "K"), " moverse · ", h("kbd", {}, "A"), " aprobar · ", h("kbd", {}, "C"), " cambios · ", h("kbd", {}, "W"), " WhatsApp · ", h("kbd", {}, "P"), " copiar · ", h("kbd", {}, "E"), " ya lo envié")), detail));
   draw();
 };
 
@@ -1243,102 +1480,76 @@ views.hoy = async (v) => {
   const reload = () => route();
   const open = (id) => () => (location.hash = `#/prospectos/${id}`);
   const B = (label, onclick, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: (e) => { e.stopPropagation(); onclick(); } }, label);
-  const msg = Object.fromEntries(d.borradores.map((b) => [b.lead_id, b.mensaje]));
-  const fuItem = (x) => ({ lead_id: x.lead_id, negocio: x.nombre_negocio, canal: x.canal_preferido, ciudad: x.ciudad, enviados: x.enviados || 0, fecha: x.fecha, vencido: x.vencido, estado: x.estado_pipeline, accion: x.accion });
   const nextStepOf = (x) => (x.estado_pipeline === "contactado" ? fuPlan(x.canal_preferido)[x.enviados || 0] || 0 : null);
+  const fuItem = (x) => ({ lead_id: x.lead_id, negocio: x.nombre_negocio, canal: x.canal_preferido, ciudad: x.ciudad, enviados: x.enviados || 0, fecha: x.fecha, vencido: x.vencido, estado: x.estado_pipeline, accion: x.accion });
   const whatText = (x) => { const st = nextStepOf(x); return st === null ? plainAction(x.accion) || "Sin acción" : st ? `Toca: ${stepName(x.canal_preferido, st)} por ${CANAL[x.canal_preferido] || x.canal_preferido}` : "Ya se mandaron todos los seguimientos: ciérralo"; };
-  const fuActs = (x) => { const st = nextStepOf(x);
-    if (st) return [B("Ya lo envié", () => fuMarkSent(fuItem(x), st, fuPlan(x.canal_preferido), reload), "primary"), B("Ver texto", () => (location.hash = "#/seguimientos")), B("Reprogramar", () => editNext(x, reload))];
-    if (st === 0) return [B("Cerrar como perdido", () => fuClose(fuItem(x), reload), "danger"), B("Reprogramar", () => editNext(x, reload))];
-    return [B("Reprogramar", () => editNext(x, reload), "primary"), B("Abrir", open(x.lead_id))]; };
   const vencidos = t.acciones.filter((x) => x.vencido); const deHoy = t.acciones.filter((x) => !x.vencido);
-  const aprobar = t.por_aprobar.slice().sort((a, b) => Number(b.puntaje_total || 0) - Number(a.puntaje_total || 0));
+  const queue = sendQueue(d.borradores);
+  const nEnviar = queue.filter((b) => draftGroup(b) === "enviar").length, nAprobar = queue.length - nEnviar;
 
-  // Meta, racha y avance del día
-  const goal = s?.objetivo, r = t.racha || { dias: 0, hoy_activo: false, aprobados_hoy: 0, enviados_hoy: 0 };
-  const pct = goal ? Math.min(100, Math.round((100 * goal.hoy) / Math.max(1, goal.meta))) : 0;
-  const done = goal && goal.hoy >= goal.meta;
+  // Meta del día: mensajes enviados hoy (la misma cifra que en Aprobar mensajes, Rendimiento y el menú).
+  const goal = s?.objetivo, r = t.racha || { dias: 0, hoy_activo: false };
+  const sentToday = goal?.hoy ?? r.enviados_hoy ?? 0; const metaN = goal?.meta || 0;
+  const pctN = metaN ? Math.min(100, Math.round((100 * sentToday) / metaN)) : 0; const done = metaN && sentToday >= metaN;
   const mission = h("div", { class: "card mission" },
-    goal ? h("div", { class: "mission-goal" },
-      h("div", { class: "goal-label" }, done ? `Meta del día cumplida: ${goal.hoy} de ${goal.meta}` : `Llevas ${goal.hoy} de ${goal.meta} prospectos calificados hoy`),
-      h("div", { class: `meter big${done ? " done" : ""}`, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(goal.meta), "aria-valuenow": String(goal.hoy), "aria-label": "Avance de la meta diaria" }, h("div", { class: "meter-fill", style: `width:${pct}%` })),
-      h("div", { class: "faint" }, done ? "Excelente. Lo que sigue suma para mañana." : `Faltan ${goal.meta - goal.hoy}. Pídele a Claude más prospectos desde la terminal.`)) : null,
+    h("div", { class: "mission-goal" },
+      h("div", { class: "goal-label" }, metaN ? (done ? `Meta cumplida: ${sentToday} de ${metaN} mensajes enviados hoy` : `${sentToday} de ${metaN} mensajes enviados hoy`) : `${sentToday} mensajes enviados hoy`),
+      metaN ? h("div", { class: `meter big${done ? " done" : ""}`, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(metaN), "aria-valuenow": String(sentToday), "aria-label": "Mensajes enviados hoy" }, h("div", { class: "meter-fill", style: `width:${pctN}%` })) : null,
+      h("div", { class: "faint" }, done ? "Excelente. Lo que sigue suma para mañana." : metaN ? `Faltan ${metaN - sentToday} para la meta de hoy. Cuentan los mensajes iniciales y los seguimientos.` : "")),
     h("div", { class: "mission-stats" },
       h("div", { class: `streak${r.dias ? " on" : ""}` }, h("strong", {}, r.dias), h("span", {}, r.dias === 1 ? "día seguido" : "días seguidos"),
-        h("small", {}, r.hoy_activo ? "Hoy ya cuenta." : r.dias ? "Aprueba o envía algo hoy para no perderla." : "Aprueba o envía algo hoy para empezar tu racha.")),
-      h("div", { class: "mini-stat" }, h("strong", {}, r.aprobados_hoy), h("span", {}, "aprobados hoy")),
-      h("div", { class: "mini-stat" }, h("strong", {}, r.enviados_hoy), h("span", {}, "enviados hoy"))));
+        h("small", {}, r.hoy_activo ? "Hoy ya cuenta." : r.dias ? "Envía algo hoy para no perderla." : "Envía algo hoy para empezar tu racha."))));
 
-  // Celebraciones: primeros logros y meta del día, una sola vez cada uno (se recuerdan en este navegador).
+  // Celebraciones: una sola vez cada una (se recuerdan en este navegador).
   const seen = (() => { try { return new Set(JSON.parse(localStorage.getItem("ww-hitos") || "[]")); } catch { return new Set(); } })();
   const markSeen = (k) => { seen.add(k); try { localStorage.setItem("ww-hitos", JSON.stringify([...seen])); } catch {} };
   const H = t.hitos || {};
   const party = [
-    H.primera_respuesta && ["primera_respuesta", "¡Primera respuesta de un prospecto!", `${H.primera_respuesta.negocio} te contestó. Así empieza todo: respóndele pronto.`, H.primera_respuesta.lead_id],
-    H.primera_oportunidad && ["primera_oportunidad", "¡Tu primera oportunidad!", `${H.primera_oportunidad.negocio} ya avanzó a Oportunidad. Va en serio.`, H.primera_oportunidad.lead_id],
+    H.primera_respuesta && ["primera_respuesta", "¡Primera respuesta de un prospecto!", `${H.primera_respuesta.negocio} te contestó. Respóndele pronto.`, H.primera_respuesta.lead_id],
+    H.primera_oportunidad && ["primera_oportunidad", "¡Tu primera oportunidad!", `${H.primera_oportunidad.negocio} ya avanzó a Oportunidad.`, H.primera_oportunidad.lead_id],
     H.primer_ganado && ["primer_ganado", "¡Primer cliente ganado!", `${H.primer_ganado.negocio} es tu primer cliente. Felicidades.`, H.primer_ganado.lead_id],
-    done && [`meta-${t.hoy}`, "Meta del día cumplida", `${goal.hoy} de ${goal.meta} prospectos calificados hoy.`, null],
+    done && [`meta-${t.hoy}`, "Meta del día cumplida", `${sentToday} de ${metaN} mensajes enviados hoy.`, null],
   ].filter((x) => x && !seen.has(x[0]));
-  const partyEl = party.length ? h("div", { class: "party-list" }, party.map(([k, title, text, id]) => { const el = h("div", { class: `card party${id ? " clickable" : ""}`, role: "status",
-      onclick: (e) => { if (id && !e.target.closest("button,a")) location.hash = `#/prospectos/${id}`; } },
+  const partyEl = party.length ? h("div", { class: "party-list" }, party.map(([k, title, text, id]) => { const el = h("div", { class: "card party", role: "status" },
       h("div", { class: "party-icon", "aria-hidden": "true" }, "★"), h("div", { class: "party-body" }, h("strong", {}, title), h("div", { class: "muted" }, text)),
       h("div", { class: "row" }, id ? h("a", { class: "btn sm", href: `#/prospectos/${id}` }, "Ver prospecto") : null, h("button", { class: "btn sm ghost", onclick: () => { markSeen(k); el.remove(); } }, "Cerrar")));
     return el; })) : null;
-  // Tu semana: últimos 7 días contra los 7 anteriores.
-  const W = t.semana; const delta = (a, b) => (a > b ? h("span", { class: "up" }, `↑ ${a - b}`) : a < b ? h("span", { class: "down" }, `↓ ${b - a}`) : h("span", { class: "faint" }, "igual"));
-  const wk = W ? (() => { const a = W.actual, b = W.anterior; const better = a.contestaron + a.avanzaron > b.contestaron + b.avanzaron || (a.contestaron + a.avanzaron === b.contestaron + b.avanzaron && a.enviados > b.enviados);
-    const worse = a.enviados + a.contestaron < b.enviados + b.contestaron;
-    return h("div", { class: "card week" }, h("div", { class: "card-head" }, h("h3", {}, "Tu semana"), h("span", { class: "faint" }, "últimos 7 días contra los 7 anteriores")),
-      h("div", { class: "week-grid" }, [["enviados", "mensajes enviados"], ["aprobados", "aprobados"], ["contestaron", "contestaron esta semana"], ["avanzaron", "avanzaron a Oportunidad o más"]]
-        .map(([k, l]) => h("div", { class: "week-stat" }, h("strong", {}, a[k]), h("span", {}, l), delta(a[k], b[k])))),
-      s?.listas ? h("p", { class: "faint week-total" }, `Contestaron en total: ${s.listas.respondieron.length}`, (t.sin_pasar || []).length ? ` · ${t.sin_pasar.length} de ellos siguen en Primer contacto (abajo los puedes pasar a Respondió)` : "",
-        ". «Contestaron» en esta tarjeta cuenta solo los últimos 7 días.") : null,
-      h("p", { class: "week-note" }, better ? "Vas mejorando respecto a la semana pasada. Sigue así." : worse ? "Esta semana va más lenta que la anterior. Un empujón hoy cuenta." : "Vas al mismo ritmo que la semana pasada.")); })() : null;
 
-  // Empieza por aquí: máximo 3 acciones
-  const starts = [];
-  if (aprobar[0]) { const x = aprobar[0]; starts.push({ n: "Aprueba el mensaje con más puntos", who: x.nombre_negocio, sub: [`Clase ${x.clasificacion} · ${x.puntaje_total} pts`, CANAL[x.canal_preferido], problemOf(x)].filter(Boolean).join(" · "),
-    acts: [B("Revisar y aprobar", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary")] }); }
-  const oldest = vencidos.find((x) => x.estado_pipeline === "contactado") || vencidos[0];
-  if (oldest) starts.push({ n: "Atiende el seguimiento más atrasado", who: oldest.nombre_negocio, sub: `${dueText(oldest.fecha)} · ${whatText(oldest)}`, acts: fuActs(oldest).slice(0, 2) });
-  if (s?.kpis?.en_revision) starts.push({ n: "Revisa la investigación lista", who: `${s.kpis.en_revision} candidato${s.kpis.en_revision === 1 ? "" : "s"} por revisar`, sub: "Decide cuáles se registran como prospectos.", acts: [B("Revisar candidatos", () => (location.hash = "#/investigacion"), "primary")] });
-  else if (t.por_enviar.length) starts.push({ n: "Envía lo que ya aprobaste", who: `${t.por_enviar.length} mensaje${t.por_enviar.length === 1 ? "" : "s"} aprobado${t.por_enviar.length === 1 ? "" : "s"}`, sub: "Mándalos desde tu WhatsApp o correo y márcalos como enviados.", acts: [B("Ver mensajes", () => (location.hash = "#/mensajes"), "primary")] });
-  const startEl = starts.length ? h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("h2", {}, "Empieza por aquí")),
-    h("div", { class: "start-grid" }, starts.slice(0, 3).map((x, i) => h("div", { class: "card start-card" }, h("span", { class: "start-n" }, i + 1), h("div", { class: "faint" }, x.n), h("strong", {}, x.who), h("small", { class: "muted" }, x.sub), h("div", { class: "row" }, x.acts)))))
-    : h("div", { class: "card" }, emptyState("Estás al día", "No hay nada urgente. Buen momento para pedirle a Claude nuevos prospectos.", h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/prospectos" }, "Ver prospectos"))));
+  // Un solo siguiente paso: el número uno de la cola de envío (el mismo que abre Aprobar mensajes). Si la cola está vacía, el seguimiento que toca.
+  const first = queue[0]; const fu = vencidos[0] || deHoy[0];
+  const nextCard = first ? (() => { const L = first.lead || {}; const ready = draftGroup(first) === "enviar";
+      return h("div", { class: "card next-step" }, h("div", { class: "next-kicker" }, "Siguiente: haz esto ahora"),
+        h("h2", {}, ready ? `Envía el mensaje a ${L.nombre_negocio}` : `Aprueba el mensaje de ${L.nombre_negocio}`),
+        h("p", { class: "muted" }, [`Clase ${L.clasificacion}`, CANAL[first.meta.canal || L.canal_preferido], L.ciudad].filter(Boolean).join(" · ")),
+        h("div", { class: "row" }, h("a", { class: "btn primary btn-lg", href: `#/mensajes/${first.lead_id}` }, ready ? "Ir a enviarlo" : "Revisar y aprobar"),
+          h("span", { class: "faint" }, `Desde ahí: ${ready ? "" : "aprobar → "}${(first.meta.canal || L.canal_preferido) === "whatsapp" ? "abrir WhatsApp" : "copiar"} → «Ya lo envié» → el siguiente aparece solo.`))); })()
+    : fu ? h("div", { class: "card next-step" }, h("div", { class: "next-kicker" }, "Siguiente: haz esto ahora"),
+        h("h2", {}, `${fu.vencido ? "Seguimiento atrasado" : "Seguimiento de hoy"}: ${fu.nombre_negocio}`), h("p", { class: "muted" }, whatText(fu)),
+        h("div", { class: "row" }, h("a", { class: "btn primary btn-lg", href: `#/seguimientos/${fu.lead_id}` }, "Ir al seguimiento")))
+    : h("div", { class: "card" }, emptyState("Estás al día", "No hay mensajes por enviar ni seguimientos para hoy.", h("a", { class: "btn primary", href: "#/investigacion" }, "Revisar investigación")));
+  const after = h("p", { class: "queue-line" }, h("span", { class: "faint" }, "En cola: "),
+    [[nEnviar, "listos para enviar", "#/mensajes"], [nAprobar, "por aprobar", "#/mensajes"], [deHoy.length, "seguimientos para hoy", "#/seguimientos"], [(t.sin_accion || []).length, "sin próxima acción", "#/prospectos?vista=sin_accion"]]
+      .filter(([n]) => n).flatMap(([n, l, href], i) => [i ? " · " : "", h("a", { href }, `${n} ${l}`)]));
 
-  const row = (x, sub, acts, extra) => h("div", { class: "q-row", tabindex: "0", role: "link", "aria-label": `Abrir ${x.nombre_negocio || x.lead_id}`, onclick: open(x.lead_id), onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(x.lead_id)() },
-    h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio || x.lead_id), h("small", {}, sub), extra || null), h("div", { class: "q-acts" }, acts));
-  const group = (title, tone, items, render, more) => items.length ? h("section", { class: "q-group", "aria-label": title },
-    h("div", { class: "q-head" }, h("span", { class: `q-dot ${tone}` }), h("h2", {}, title), h("span", { class: "q-count" }, items.length), more || null),
-    h("div", { class: "card flat q-list" }, items.map(render))) : null;
+  const row = (x, sub, acts) => h("div", { class: "q-row", tabindex: "0", role: "link", "aria-label": `Abrir ${x.nombre_negocio || x.lead_id}`, onclick: open(x.lead_id), onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(x.lead_id)() },
+    h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio || x.lead_id), h("small", {}, sub)), h("div", { class: "q-acts" }, acts));
+  const fuActs = (x) => { const st = nextStepOf(x);
+    if (st) return [B("Abrir seguimiento", () => (location.hash = `#/seguimientos/${x.lead_id}`))];
+    if (st === 0) return [B("Cerrar como perdido", () => fuClose(fuItem(x), reload), "danger")];
+    return [B("Reprogramar", () => editNext(x, reload))]; };
 
   v.append(
-    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Hoy"), h("p", {}, `${prettyDate(t.hoy)} · `, vencidos.length ? h("span", { class: "bad-text" }, `${vencidos.length} vencido${vencidos.length === 1 ? "" : "s"}`) : "nada vencido")),
-      h("button", { class: "btn hide-sm", onclick: () => openSearch() }, icon("search"), "Buscar prospecto")),
-    partyEl, mission, startEl, wk,
-    (t.acciones_sucias || []).length ? h("div", { class: "notice warn" }, h("strong", {}, `${t.acciones_sucias.length} prospecto${t.acciones_sucias.length === 1 ? " tiene" : "s tienen"} la fecha repetida dentro del texto de su próxima acción `),
-      "(quedó así por un error ya corregido). Al limpiarlo, el texto queda sin fechas y la fecha programada no cambia.",
-      h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: async () => { let n = 0;
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Hoy"), h("p", {}, `${prettyDate(t.hoy)} · `, vencidos.length ? h("span", { class: "bad-text" }, `${vencidos.length} vencido${vencidos.length === 1 ? "" : "s"}`) : "nada vencido"))),
+    partyEl, mission, nextCard, queue.length || deHoy.length ? after : null,
+    (t.sin_pasar || []).length ? h("div", { class: "notice fu-gap" }, h("strong", {}, `${t.sin_pasar.length} contestaron, pero siguen en Primer contacto. `),
+      h("button", { class: "btn sm", onclick: () => toReplied(t.sin_pasar, reload) }, `Pasar los ${t.sin_pasar.length} a Respondió`)) : null,
+    (t.acciones_sucias || []).length ? h("div", { class: "notice warn fu-gap" }, h("strong", {}, `${t.acciones_sucias.length} prospecto${t.acciones_sucias.length === 1 ? " tiene" : "s tienen"} la fecha repetida en el texto de su próxima acción. `),
+      h("button", { class: "btn sm", onclick: async () => { let n = 0;
         for (const x of t.acciones_sucias) { try { await api(`/api/leads/${x.lead_id}/next`, { proxima_accion: x.proxima_accion || "Dar seguimiento", ...(x.proximo_seguimiento ? { proximo_seguimiento: x.proximo_seguimiento } : {}), nota: "Se quitó la fecha repetida del texto de la próxima acción" }); n++; }
           catch (e) { toast(`${x.nombre_negocio}: ${humanize(e.message)}`, "bad"); } }
-        toast(`${n} limpiado${n === 1 ? "" : "s"}.`, "ok"); reload(); } }, `Limpiar los ${t.acciones_sucias.length}`))) : null,
-    (t.sin_pasar || []).length ? h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("span", { class: "q-dot ok" }), h("h2", {}, "Contestaron, pero siguen en Primer contacto"), h("span", { class: "q-count" }, t.sin_pasar.length),
-        h("button", { class: "btn sm primary q-more", onclick: () => toReplied(t.sin_pasar, reload) }, `Pasar los ${t.sin_pasar.length} a Respondió`)),
-      h("p", { class: "faint" }, "Registraste su respuesta, pero no cambiaron de etapa; por eso no se ven en el embudo. Pásalos a Respondió para darles seguimiento como conversación."),
-      h("div", { class: "card flat q-list" }, t.sin_pasar.map((x) => row(x, `${CANAL[x.canal_preferido] || ""} · ${STATE_LABEL[x.estado_pipeline] || x.estado_pipeline}`, [B("Pasar a Respondió", () => toReplied([x], reload), "primary"), B("Abrir", open(x.lead_id))])))) : null,
-    group("Vencidos", "bad", vencidos, (x) => row(x, `${dueText(x.fecha)} · ${whatText(x)}`, fuActs(x))),
-    group("Para hoy", "accent", deHoy, (x) => row(x, whatText(x), fuActs(x))),
-    group("Aprobados por enviar", "ok", t.por_enviar, (x) => row(x, `Listo para mandar por ${CANAL[x.canal_preferido] || x.canal_preferido || "canal por definir"}`,
-      [B("Ver mensaje", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary"), B("Ya lo envié", () => markSent(x, reload))])),
-    group("Por aprobar", "warn", aprobar.slice(0, 10), (x) => row(x, [badgeClass(x.clasificacion), ` ${x.puntaje_total} pts · ${CANAL[x.canal_preferido] || x.canal_preferido || "—"}`, problemOf(x) ? ` · ${problemOf(x)}` : ""],
-      [B("Revisar", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary")], msg[x.lead_id] ? h("span", { class: "q-preview" }, `«${preview(msg[x.lead_id])}»`) : null),
-      aprobar.length > 10 ? h("a", { class: "q-more", href: "#/mensajes" }, `Ver los ${aprobar.length}`) : null),
-    group("Sin próxima acción", "bad", t.sin_accion, (x) => row(x, "Define qué sigue y cuándo para que no se te olvide", [B("Definir", () => editNext(x, reload), "primary")])),
-    h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("span", { class: "q-dot muted" }), h("h2", {}, "Próximos 7 días"), h("span", { class: "q-count" }, t.proximos.length)),
-      t.proximos.length ? h("div", { class: "card flat q-list" }, t.proximos.map((x) => h("div", { class: "q-row", tabindex: "0", role: "link", onclick: open(x.lead_id), onkeydown: (e) => e.key === "Enter" && open(x.lead_id)() },
-        h("span", { class: "q-date" }, relDate(x.fecha)), h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio), h("small", {}, whatText(x))), h("span", { class: "q-state" }, stateEl(x.estado_pipeline)))))
-        : h("div", { class: "card" }, emptyState("Nada programado", "Ningún prospecto tiene acciones en los próximos 7 días."))));
+        toast(`${n} limpiado${n === 1 ? "" : "s"}.`, "ok"); reload(); } }, `Limpiar los ${t.acciones_sucias.length}`)) : null,
+    vencidos.length ? h("section", { class: "q-group fu-gap", "aria-label": "Vencidos" }, h("div", { class: "q-head" }, h("span", { class: "q-dot bad" }), h("h2", {}, "Vencidos"), h("span", { class: "q-count" }, vencidos.length)),
+      h("div", { class: "card flat q-list" }, vencidos.map((x) => row(x, `${dueText(x.fecha)} · ${whatText(x)}`, fuActs(x))))) : null);
 };
 
 // ---------------------------------------------------------------- Seguimientos: a quién escribirle hoy, qué decirle y registrar que ya se envió
@@ -1395,6 +1606,15 @@ function fuVars(d) {
     impacto_en_una_frase: IMPACT[senal] || IMPACT._, asunto_inicial: draft?.asunto && !/^No aplica/i.test(draft.asunto) ? draft.asunto : `Diagnóstico para ${L.nombre_negocio}`,
     tema: `el diagnóstico que preparamos para ${L.nombre_negocio}`, tema_inicial: `el diagnóstico de ${L.nombre_negocio}`, _ev: pick };
 }
+// Plantilla de referencia: se ve como contenido normal y cada {{variable}} como etiqueta («se llena con los datos del prospecto»), no como error.
+const TPL_LABEL = { saludo: "saludo", nombre: "nombre", nombre_negocio: "negocio", negocio: "negocio", ciudad: "ciudad", fecha: "fecha", problema: "problema", hecho_especifico_2: "hallazgo",
+  impacto_en_una_frase: "impacto", asunto_inicial: "asunto", tema: "tema", tema_inicial: "tema" };
+function templateView(text) {
+  const box = md(text);
+  if (box.innerHTML != null && typeof box.innerHTML === "string")
+    box.innerHTML = box.innerHTML.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => `<span class="tpl-var" title="Se llena con los datos del prospecto">${TPL_LABEL[k] || k.replace(/_/g, " ")}</span>`);
+  return box;
+}
 const fillVars = (s, v) => String(s || "").replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (v[k] != null && k[0] !== "_" ? v[k] : m));
 // Solo el mensaje de la plantilla (asunto y líneas citadas, o el guion de la llamada), sin títulos ni notas internas.
 function fuMessage(raw) {
@@ -1405,44 +1625,24 @@ function fuMessage(raw) {
   return { asunto, body };
 }
 // Editor del seguimiento: texto ya resuelto, editable, con «Copiar» (nunca copia la plantilla con llaves).
-function fuComposer(secs, canal, step, d) {
+function fuComposer(secs, canal, step, d, withCopy = true) {
   const v = fuVars(d); const m = fuMessage(fuText(secs, canal, step));
   const asunto = m.asunto ? h("input", { class: "input fu-subject", value: fillVars(m.asunto, v), "aria-label": "Asunto" }) : null;
   const area = h("textarea", { class: "input fu-area", rows: 8, "aria-label": "Texto del seguimiento" }); area.value = fillVars(m.body, v);
   const warns = [];
   if (v._ev && v._ev.confianza !== "alta") warns.push(h("li", {}, "El hallazgo se leyó automáticamente: confírmalo en ", v._ev.url ? h("a", { href: v._ev.url, target: "_blank", rel: "noopener noreferrer" }, sourceName(v._ev.url)) : "su sitio", " antes de enviarlo."));
-  if (!v._ev) warns.push(h("li", {}, "No hay un hallazgo verificado para este paso: escríbelo donde dice «[escribe aquí…]» o pídele a Claude que agregue uno al dossier."));
+  if (!v._ev) warns.push(h("li", {}, "No hay un hallazgo verificado para este paso: escríbelo donde dice «[escribe aquí…]»."));
   if (!d.lead.decisor_nombre) warns.push(h("li", {}, "No sabemos el nombre del contacto; el saludo dice «equipo de…». Si lo sabes, agrégalo en su ficha."));
   const copy = () => { const txt = [asunto ? `Asunto: ${asunto.value}` : "", area.value].filter(Boolean).join("\n\n");
     if (/\{\{|\[escribe aquí/.test(txt)) return toast("Falta completar una parte del texto antes de copiarlo.", "bad");
     copyText(txt, "Mensaje copiado."); };
-  return h("div", { class: "fu-composer" }, asunto, area, warns.length ? h("ul", { class: "fu-warns" }, warns) : null,
-    h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: copy }, "Copiar"), h("span", { class: "faint" }, "Puedes editar el texto antes de copiarlo.")));
+  const el = h("div", { class: "fu-composer" }, asunto, area, warns.length ? h("ul", { class: "fu-warns" }, warns) : null,
+    withCopy ? h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: copy }, "Copiar"), h("span", { class: "faint" }, "Puedes editar el texto antes de copiarlo."))
+      : h("span", { class: "faint" }, "Puedes editar el texto: «Copiar» y «Abrir en WhatsApp» usan lo que escribas aquí."));
+  el.getText = () => [asunto ? `Asunto: ${asunto.value}` : "", area.value].filter(Boolean).join("\n\n");
+  return el;
 }
 
-async function fuMarkSent(a, step, plan, after) {
-  if (!isWorker() && !who() && !(await askName())) return;
-  const persona = isWorker() ? SESSION.nombre : who();
-  const next = plan[plan.indexOf(step) + 1];
-  const gap = next ? FU_DAY[next] - FU_DAY[step] : 2;
-  const fecha0 = addBizDays(todayStr(), gap);
-  const accion = next ? `Enviar seguimiento ${next} (${FU_NAME[next]}) si no responde` : "Cerrar como perdido (sin respuesta) si no contesta";
-  const r = await modal({ title: `Ya envié: ${stepName(a.canal, step)}`,
-    text: `${a.negocio}: registra que una persona ya lo envió desde su cuenta (el CRM no envía nada).\n\n`
-      + (next ? `Te propongo programar la ${FU_NAME[next]} para dentro de ${gap} días hábiles (${relDate(fecha0)}). Cambia la fecha si quieres.`
-              : `Era el último seguimiento. Si no contesta, te recuerdo cerrarlo ${relDate(fecha0)}.`),
-    fields: [{ name: "canal", label: "Canal por el que se envió", type: "select", value: CANALES.includes(a.canal) ? a.canal : "whatsapp", options: CANALES.map((v) => ({ value: v, label: CANAL[v] || v })) },
-      { name: "resumen", label: "Resumen (sin datos sensibles)", type: "textarea", required: true, value: `${stepName(a.canal, step)} (FU${step}) enviado por ${persona}.` },
-      { name: "fecha", label: next ? `Fecha de la ${FU_NAME[next]}` : "Fecha para cerrarlo si no contesta", type: "date", required: true, value: fecha0 }],
-    checks: ["Confirmo que una persona ya lo envió y que el prospecto no pidió la baja."], confirm: next ? `Registrar y programar ${FU_NAME[next]}` : "Registrar envío" });
-  if (!r) return;
-  try { await api(`/api/leads/${a.lead_id}/interaction`, { direccion: "saliente", tipo: a.canal === "telefono" ? "llamada" : "seguimiento", canal: r.canal, resumen: r.resumen }); }
-  catch (e) { return toast(e.message, "bad"); }
-  try { await api(`/api/leads/${a.lead_id}/next`, { proxima_accion: accion, proximo_seguimiento: r.fecha, nota: `FU${step} registrado desde Seguimientos` });
-    toast(next ? `Listo. ${FU_NAME[next]} programada ${relDate(r.fecha)}.` : `Listo. Si no contesta, lo cierras ${relDate(r.fecha)}.`, "ok"); }
-  catch (e) { toast(`El envío quedó registrado, pero no se pudo guardar la fecha: ${e.message}. Ajústala desde la ficha.`, "bad"); }
-  after();
-}
 async function fuClose(a, after) {
   const ok = await modal({ title: `Cerrar ${a.negocio}`, text: "Ya se enviaron todos los seguimientos sin respuesta. Pasa a «Perdido» (sin respuesta) y no se le vuelve a escribir.", confirm: "Cerrar como perdido", danger: true });
   if (!ok) return;
@@ -1452,92 +1652,142 @@ async function fuClose(a, after) {
 // Un prospecto de la lista de seguimientos como «lead» para las acciones compartidas (reprogramar, descartar).
 const fuLead = (a) => ({ lead_id: a.lead_id, nombre_negocio: a.negocio, estado_pipeline: a.estado, proxima_accion: a.accion_texto || plainAction(a.accion), proximo_seguimiento: a.fecha });
 
-function fuCard(a, secs, reload) {
-  const plan = fuPlan(a.canal); const isFu = a.estado === "contactado"; const step = isFu ? plan[a.enviados] : null;
-  const when = a.vencido ? h("span", { class: "badge bad" }, `Programado: ${dueText(a.fecha)}`) : dayDiff(a.fecha) === 0 ? h("span", { class: "badge info" }, "Programado: hoy") : h("span", { class: "badge neutral" }, `Programado: ${relDate(a.fecha)}`);
-  const meta = [badgeClass(a.clasificacion), ` ${a.puntaje_total || 0} pts · ${CANAL[a.canal] || a.canal || "—"}`, a.ultimo_contacto ? ` · último contacto real: ${relDate(a.ultimo_contacto)}` : " · sin contactos registrados"];
-  const what = isFu ? (step ? [h("strong", {}, `Toca: ${stepName(a.canal, step)}`), ` (paso ${a.enviados + 1} de ${plan.length})`] : "Ya se mandaron todos los seguimientos y no contestó.")
-    : [stateEl(a.estado), ` ${plainAction(a.accion)}`];
-  const panel = h("div", { class: "fu-text" }); panel.hidden = true; let loaded = false;
-  const loadPanel = async () => { if (loaded || !step) return; loaded = true; panel.replaceChildren(h("div", { class: "faint" }, "Preparando el texto…"));
-    try { panel.replaceChildren(fuComposer(secs, a.canal, step, await leadFull(a.lead_id))); } catch (e) { loaded = false; panel.replaceChildren(h("div", { class: "bad-text" }, `No se pudo preparar el texto: ${humanize(e.message)}`)); } };
-  const B = (label, onclick, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: (e) => { e.stopPropagation(); onclick(e); } }, label);
-  const acts = [];
-  if (step) acts.push(B("Ya lo envié", () => fuMarkSent(a, step, plan, reload), "primary"),
-    B("Ver texto", (e) => { panel.hidden = !panel.hidden; e.target.textContent = panel.hidden ? "Ver texto" : "Ocultar texto"; if (!panel.hidden) loadPanel(); }));
-  else if (isFu) acts.push(B("Cerrar como perdido", () => fuClose(a, reload), "danger"));
-  acts.push(B("Reprogramar", () => editNext(fuLead(a), reload), step || isFu ? "" : "primary"));
-  if (step) acts.push(B("Descartar", () => moveLead(fuLead(a), "perdido", reload), "ghost"));
-  return h("div", { class: "fu-card", tabindex: "0", role: "link", onclick: (e) => { if (!e.target.closest("button,a,.fu-text")) location.hash = `#/prospectos/${a.lead_id}`; } },
-    h("div", { class: "fu-head" }, h("div", {}, h("a", { class: "fu-name", href: `#/prospectos/${a.lead_id}` }, a.negocio), h("div", { class: "faint" }, meta)), when),
-    h("p", { class: "fu-what" }, what),
-    step ? h("div", { class: "fu-dots", "aria-label": `Paso ${a.enviados + 1} de ${plan.length}` }, plan.map((n, i) => h("span", { class: i < a.enviados ? "done" : i === a.enviados ? "now" : "" }, stepName(a.canal, n)))) : null,
-    h("div", { class: "row" }, acts), panel);
+// Texto del seguimiento ya resuelto (sin llaves) para «Copiar» y «Abrir en WhatsApp» sin abrir nada antes.
+function fuResolved(secs, canal, step, d) {
+  const v = fuVars(d); const m = fuMessage(fuText(secs, canal, step));
+  return { asunto: m.asunto ? fillVars(m.asunto, v) : "", body: fillVars(m.body, v), v };
+}
+// Datos de un prospecto para armar su seguimiento al instante (vienen con la lista de borradores; si faltan, se piden a la ficha).
+function fuCtxFrom(b, a) {
+  if (!b?.lead) return null;
+  return { lead: { ...b.lead, ...Object.fromEntries(["decisor_nombre", "whatsapp_publico", "telefono_publico", "email_publico", "ciudad"].filter((k) => a?.[k]).map((k) => [k, a[k]])) },
+    evidencia: { evidencias: (b.evidencias || []).map((e) => ({ ...e, fecha_verificacion: e.fecha_verificacion || e.fecha })) }, borradores: [b] };
 }
 
-views.seguimientos = async (v) => {
-  const s = await api("/api/followups"); const reload = () => route();
+function fuCard(a, secs, ctx, reload, focus = false) {
+  const plan = fuPlan(a.canal); const isFu = a.estado === "contactado"; const step = isFu ? plan[a.enviados] : null;
+  const when = a.vencido ? h("span", { class: "badge bad" }, dueText(a.fecha)) : dayDiff(a.fecha) === 0 ? h("span", { class: "badge info" }, "Para hoy") : h("span", { class: "badge neutral" }, relDate(a.fecha));
+  const L = { ...(ctx?.lead || {}), lead_id: a.lead_id, nombre_negocio: a.negocio, ciudad: a.ciudad || ctx?.lead?.ciudad,
+    whatsapp_publico: a.whatsapp_publico || ctx?.lead?.whatsapp_publico, telefono_publico: a.telefono_publico || ctx?.lead?.telefono_publico,
+    email_publico: a.email_publico || ctx?.lead?.email_publico, decisor_nombre: a.decisor_nombre || ctx?.lead?.decisor_nombre };
+  const getCtx = async () => ctx || (ctx = await leadFull(a.lead_id));
+  // Texto: listo desde el principio; «Ver texto» solo lo abre para editarlo.
+  const panel = h("div", { class: "fu-text" }); panel.hidden = true; let editor = null;
+  const textNow = async () => {
+    if (editor) return editor.getText();
+    const r = fuResolved(secs, a.canal, step, await getCtx());
+    return [r.asunto ? `Asunto: ${r.asunto}` : "", r.body].filter(Boolean).join("\n\n");
+  };
+  const ready = async () => { const t = await textNow(); if (/\{\{|\[escribe aquí/.test(t)) { openPanel(); toast("Falta completar una parte del texto: escríbela en el recuadro y vuelve a intentarlo.", "bad"); return null; } return t; };
+  const openPanel = async () => { if (!step) return; panel.hidden = false;
+    if (!editor) { try { editor = fuComposer(secs, a.canal, step, await getCtx(), false); panel.replaceChildren(editor); } catch (e) { panel.replaceChildren(h("div", { class: "bad-text" }, `No se pudo preparar el texto: ${humanize(e.message)}`)); } } };
+  const wa = isChat(a.canal) && a.canal === "whatsapp" && waNumber(L.whatsapp_publico);
+  const act = step ? {
+    p: async () => { const t = await ready(); if (t) copyText(t, "Seguimiento copiado."); },
+    w: wa ? async () => { const t = await ready(); if (t) copyAndOpenWa(L.whatsapp_publico, t.replace(/^Asunto:.*\n\n/, "")); } : null,
+    e: () => quickFuSent(a, step, plan, reload),
+  } : {};
+  const B = (label, key, onclick, cls = "") => { const b = kbtn(label, key, (e) => { e.stopPropagation(); onclick(e); }, `sm ${cls}`); return b; };
+  const acts = [];
+  if (step) acts.push(wa ? B("Abrir en WhatsApp", "W", act.w, "primary") : null, B("Copiar", "P", act.p, wa ? "" : "primary"), B("Ya lo envié", "E", act.e, "soft"),
+    B("Ver texto", null, (e) => { if (panel.hidden) { openPanel(); e.currentTarget.firstChild.textContent = "Ocultar texto"; } else { panel.hidden = true; e.currentTarget.firstChild.textContent = "Ver texto"; } }, "ghost"));
+  else if (isFu) acts.push(B("Cerrar como perdido", null, () => fuClose(a, reload), "danger"));
+  const more = h("details", { class: "menu", onclick: (e) => e.stopPropagation() }, h("summary", { class: "btn sm ghost" }, "Más"), h("div", { class: "menu-list" },
+    h("button", { class: "menu-item", onclick: () => editNext(fuLead(a), reload) }, "Reprogramar"),
+    step ? h("button", { class: "menu-item danger", onclick: () => moveLead(fuLead(a), "perdido", reload) }, "Descartar (perdido)") : null,
+    h("a", { class: "menu-item", href: `#/prospectos/${a.lead_id}` }, "Ver ficha completa")));
+  if (!step && !isFu) acts.push(B("Reprogramar", null, () => editNext(fuLead(a), reload), "primary"));
+  acts.push(more);
+  if (focus && step) openPanel();
+  const el = h("div", { class: `fu-card${focus ? " fu-focus" : ""}`, id: `fu-${a.lead_id}`, tabindex: "0" },
+    h("div", { class: "fu-head" }, h("div", {}, h("a", { class: "fu-name", href: `#/prospectos/${a.lead_id}` }, a.negocio),
+      h("div", { class: "row fu-meta" }, badgeClass(a.clasificacion), h("span", { class: "muted" }, [CANAL[a.canal] || a.canal, L.ciudad].filter(Boolean).join(" · ")), contactNameEl(L))), when),
+    contactChips(L) || h("span", { class: "faint" }, "Sin teléfono, WhatsApp ni correo publicado."),
+    // El paso actual se lee una sola vez: en las etiquetas de la cadencia.
+    step ? h("div", { class: "fu-dots", "aria-label": `Toca: ${stepName(a.canal, step)} (paso ${a.enviados + 1} de ${plan.length})` }, plan.map((n, i) => h("span", { class: i < a.enviados ? "done" : i === a.enviados ? "now" : "" }, i === a.enviados ? `Toca: ${stepName(a.canal, n)}` : stepName(a.canal, n))))
+      : h("p", { class: "fu-what" }, isFu ? "Ya se mandaron todos los seguimientos y no contestó." : [stateEl(a.estado), ` ${plainAction(a.accion)}`]),
+    h("div", { class: "row fu-acts" }, acts), panel);
+  el.act = act;
+  return el;
+}
+
+views.seguimientos = async (v, param) => {
+  const [s, dr] = await Promise.all([api("/api/followups"), api("/api/drafts").catch(() => ({ borradores: [] }))]); const reload = () => route();
+  const byLead = {}; for (const b of dr.borradores) if (!byLead[b.lead_id] || !(b.meta?.estado || "").startsWith("no_elegible")) byLead[b.lead_id] = b;
+  const focusItem = param ? s.proximas.find((a) => a.lead_id === param) : null;
   const secs = fuSections(s.plantillas); const today = todayStr(); const in7 = addDays(today, 7);
+  const venc = s.proximas.filter((a) => a.fecha < today).length;
+  // Vencidos y de hoy van juntos (los vencidos primero): la vista por defecto es lo que toca hoy.
   const groups = [
-    ["vencidos", "Vencidos", s.proximas.filter((a) => a.fecha < today)],
-    ["hoy", "Hoy", s.proximas.filter((a) => a.fecha === today)],
+    ["hoy", venc ? `Hoy · ${venc} vencido${venc === 1 ? "" : "s"}` : "Hoy", s.proximas.filter((a) => a.fecha <= today)],
     ["semana", "Esta semana", s.proximas.filter((a) => a.fecha > today && a.fecha <= in7)],
     ["despues", "Más adelante", s.proximas.filter((a) => a.fecha > in7)],
   ];
-  let tab = (groups.find(([, , l]) => l.length) || groups[0])[0];
+  let tab = ((focusItem && groups.find(([, , l]) => l.includes(focusItem))) || groups.find(([, , l]) => l.length) || groups[0])[0];
   const tabsEl = h("div", { class: "seg", role: "tablist", "aria-label": "Cuándo" }); const listEl = h("div", { class: "fu-list" });
-  const empty = { vencidos: ["Nada vencido", "Vas al corriente con todos."], hoy: ["Nada para hoy", "Revisa «Esta semana» para adelantar."], semana: ["Nada esta semana", "No hay seguimientos en los próximos 7 días."], despues: ["Nada más adelante", "Todo lo pendiente está en esta semana."] };
+  const nextUp = s.proximas.filter((a) => a.fecha > today).sort((a, b) => a.fecha.localeCompare(b.fecha))[0];
+  const nextTxt = nextUp ? `Tu próximo seguimiento es el ${prettyDate(nextUp.fecha)}, con ${nextUp.negocio}.` : "No tienes seguimientos programados: se programan solos cuando marcas un mensaje como enviado.";
+  const empty = { hoy: ["Nada para hoy", nextTxt], semana: ["Nada esta semana", nextTxt], despues: ["Nada más adelante", "Todo lo pendiente está en esta semana o antes."] };
+  let cards = [], cur = 0;
+  const focusCard = (i) => { cur = Math.max(0, Math.min(cards.length - 1, i)); cards.forEach((c, k) => c.classList.toggle("fu-focus", k === cur)); cards[cur]?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); };
   function draw() {
-    tabsEl.replaceChildren(...groups.map(([k, l, items]) => h("button", { role: "tab", "aria-selected": String(tab === k), class: `${tab === k ? "active" : ""}${k === "vencidos" && items.length ? " bad-tab" : ""}`, onclick: () => { tab = k; draw(); } }, `${l} (${items.length})`)));
+    tabsEl.replaceChildren(...groups.map(([k, l, items]) => h("button", { role: "tab", "aria-selected": String(tab === k), class: `${tab === k ? "active" : ""}${k === "hoy" && venc ? " bad-tab" : ""}`, onclick: () => { tab = k; draw(); } }, `${l} (${items.length})`)));
     const items = groups.find(([k]) => k === tab)[2];
-    listEl.replaceChildren(...(items.length ? items.map((a) => fuCard(a, secs, reload)) : [h("div", { class: "card" }, emptyState(...empty[tab]))]));
+    cards = items.map((a) => fuCard(a, secs, fuCtxFrom(byLead[a.lead_id], a), reload, a === focusItem));
+    cards.forEach((c, k) => c.addEventListener?.("focusin", () => { cur = k; cards.forEach((x, j) => x.classList.toggle("fu-focus", j === k)); }));
+    listEl.replaceChildren(...(items.length ? cards : [h("div", { class: "card" }, emptyState(...empty[tab]))]));
+    cur = Math.max(0, items.indexOf(focusItem));
   }
-  const how = h("div", { class: "card fu-how" },
-    h("h3", {}, "Cómo funciona"),
+  VIEW_KEYDOWN = (e) => { const k = e.key.toLowerCase();
+    if (k === "j") { e.preventDefault(); focusCard(cur + 1); } else if (k === "k") { e.preventDefault(); focusCard(cur - 1); }
+    else if (cards[cur]?.act?.[k]) { e.preventDefault(); cards[cur].act[k](); } };
+  let focusNote = null;
+  if (param) {
+    const name = focusItem?.negocio || (await leadFull(param).catch(() => null))?.lead?.nombre_negocio || param;
+    focusNote = h("div", { class: "notice fu-gap" }, focusItem ? [h("strong", {}, `Seguimiento de ${name}. `), "Su texto ya está listo abajo. "]
+        : [h("strong", {}, `${name} no tiene seguimiento programado. `), "Prográmalo desde su ficha. "],
+      h("a", { class: "btn sm", href: `#/prospectos/${param}` }, `← Volver a ${name}`), " ",
+      h("a", { class: "btn sm ghost", href: "#/seguimientos" }, "Ver todos"));
+    if (focusItem) setTimeout(() => document.getElementById(`fu-${param}`)?.scrollIntoView?.({ behavior: "smooth", block: "center" }), 80);
+  }
+  // Referencia (plantillas, cómo funciona, historial, pausas y tareas): plegada, para que la pantalla sirva para enviar.
+  const how = h("div", {},
     h("ol", { class: "fu-steps" },
       [["Día 0", "Primer mensaje", "El que ya aprobaste y enviaste."], ["Día 3", "Recordatorio", "Un dato nuevo de su negocio y la misma oferta del diagnóstico."],
         ["Día 7", "Pregunta", "Solo por correo: una pregunta fácil de contestar."], ["Día 14", "Despedida", "Último mensaje, corto. Después ya no se le escribe."]]
         .map(([d, t, x]) => h("li", {}, h("span", { class: "fu-day" }, d), h("strong", {}, t), h("small", {}, x)))),
-    h("p", { class: "faint" }, "Por WhatsApp o DM solo se mandan el Recordatorio y la Despedida. Si contesta en cualquier momento, se detiene y pasa a conversación. Tú envías desde tu cuenta; aquí solo registras con «Ya lo envié» y el CRM te propone la siguiente fecha."));
+    h("p", { class: "faint" }, "Por WhatsApp o DM solo se mandan el Recordatorio y la Despedida. Si contesta en cualquier momento, se detiene y pasa a conversación."));
   const tabs = h("div", { class: "tabs" }); const pane = h("div");
   const tabDefs = [["FU1 ", "Recordatorio"], ["FU2 ", "Pregunta"], ["FU3 ", "Despedida"], ["Palabras", "Palabras"], ["Llamadas", "Llamadas"]]
     .map(([p, label]) => [label, Object.keys(secs).find((k) => k.startsWith(p))]).filter(([, k]) => k);
-  tabDefs.forEach(([label, k], i) => tabs.append(h("button", { class: i === 0 ? "active" : "", onclick: (e) => { [...tabs.children].forEach((b) => b.classList.toggle("active", b === e.target)); pane.replaceChildren(md(secs[k])); } }, label)));
-  if (tabDefs.length) pane.append(md(secs[tabDefs[0][1]]));
-  // Para copiar, el texto se arma para un prospecto concreto (nunca se copia la plantilla con llaves).
-  const pickable = s.proximas.filter((a) => a.estado === "contactado");
-  const forLead = h("div", { class: "fu-forlead" });
-  const leadSel = h("select", { class: "input sm", "aria-label": "Prospecto", onchange: async (e) => { const a = pickable.find((x) => x.lead_id === e.target.value); if (!a) return forLead.replaceChildren();
-    const active = [...tabs.children].findIndex((b) => b.classList.contains("active")); const step = [1, 2, 3][active] || 1;
-    forLead.replaceChildren(h("div", { class: "faint" }, "Preparando el texto…")); forLead.replaceChildren(fuComposer(secs, a.canal, step, await leadFull(a.lead_id))); } },
-    h("option", { value: "" }, "Elige un prospecto para copiar el texto ya listo…"), pickable.map((a) => h("option", { value: a.lead_id }, `${a.negocio} (${CANAL[a.canal] || a.canal})`)));
-  tabs.addEventListener("click", () => { if (leadSel.value) leadSel.dispatchEvent(new Event("change")); });
+  tabDefs.forEach(([label, k], i) => tabs.append(h("button", { class: i === 0 ? "active" : "", onclick: (e) => { [...tabs.children].forEach((b) => b.classList.toggle("active", b === e.target)); pane.replaceChildren(templateView(secs[k])); } }, label)));
+  if (tabDefs.length) pane.append(templateView(secs[tabDefs[0][1]]));
   const open = s.seguimientos.filter((f) => !["enviado", "cancelado"].includes(f.estado));
   draw();
 
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Seguimientos"), h("p", {}, "Que no se te pierda nadie: a quién escribirle, cuándo y qué decirle."))),
-    h("div", { class: "grid fu-layout" },
-      h("div", {}, h("div", { class: "fu-tabs" }, tabsEl), listEl),
-      h("div", {},
-        how,
-        h("div", { class: "card fu-gap" }, h("h3", {}, "Textos sugeridos"), h("p", { class: "faint" }, "Así son las plantillas. Para copiar uno listo, elige el prospecto: el CRM llena sus datos."), leadSel, forLead, tabs, pane))),
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Seguimientos"), h("p", {}, "A quién escribirle hoy, con su contacto y el texto listo. ", h("span", { class: "faint" }, "Atajos: J/K moverse · W WhatsApp · P copiar · E ya lo envié")))), focusNote,
+    h("div", { class: "fu-tabs" }, tabsEl), listEl,
     open.length ? h("div", { class: "card flat fu-gap" }, h("div", { class: "fu-pad" }, h("h3", {}, `Seguimientos programados a mano (${open.length})`)),
       h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Cuándo", "Prospecto", "Paso", "Canal", ""].map((c) => h("th", {}, c)))),
-        h("tbody", {}, open.map((f) => h("tr", {}, h("td", {}, f.vencido ? h("span", { class: "badge bad" }, dueText(f.fecha_programada)) : relDate(f.fecha_programada)), h("td", {}, f.negocio),
+        h("tbody", {}, open.map((f) => h("tr", {}, h("td", {}, f.vencido ? h("span", { class: "badge bad" }, dueText(f.fecha_programada)) : relDate(f.fecha_programada)), h("td", {}, h("a", { href: `#/prospectos/${f.lead_id}` }, f.negocio)),
           h("td", {}, FU_NAME[f.numero_seguimiento] || `FU${f.numero_seguimiento}`), h("td", {}, CANAL[f.canal] || f.canal),
           h("td", {}, h("div", { class: "row" }, [["enviado", "Ya lo envié"], ["cancelado", "Cancelar"]].map(([est, label]) => h("button", { class: `btn sm${est === "enviado" ? " primary" : ""}`, onclick: async () => {
             if (est === "enviado" && !isWorker() && !who() && !(await askName())) return;
             const ok = await modal({ title: `${label}: ${f.negocio}`, text: est === "enviado" ? "Confirma que una persona ya lo envió fuera del sistema." : "Se cancela este seguimiento programado.", confirm: "Confirmar" });
             if (!ok) return; try { await api(`/api/followups/${f.seguimiento_id}/status`, { estado: est }); toast("Seguimiento actualizado.", "ok"); reload(); } catch (err) { toast(err.message, "bad"); } } }, label)))))))))) : null,
-    h("div", { class: "grid cols-3 fu-gap" },
-      h("div", { class: "card" }, h("h3", {}, "Últimos movimientos"), s.historial.length ? h("ul", { class: "timeline" }, s.historial.slice(0, 12).map((i) => h("li", {}, h("div", {}, `${i.negocio}: ${INT_TIPO[i.tipo] || i.tipo}`), h("div", { class: "when" }, `${relDate(i.fecha_hora)} · ${CANAL[i.canal] || i.canal}`)))) : h("div", { class: "empty" }, "Sin movimientos.")),
-      h("div", { class: "card" }, h("h3", {}, `En pausa (${s.pausados.length})`), s.pausados.length ? s.pausados.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), h("span", { class: "muted" }, ` · retomar ${relDate(L.proximo_seguimiento)}`))) : h("div", { class: "empty" }, "Ninguno.")),
-      h("div", { class: "card" }, h("h3", {}, `Perdidos y bajas (${s.perdidos.length})`), s.perdidos.length ? s.perdidos.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), " ", stateEl(L.estado_pipeline))) : h("div", { class: "empty" }, "Ninguno."))),
-    s.tareas ? h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, `Tareas internas (${s.tareas.length})`),
-      s.tareas.length ? s.tareas.map((t) => h("div", { class: "row", style: "justify-content:space-between;border-bottom:1px solid var(--border);padding:8px 0" },
-        h("div", {}, h("span", { class: "badge neutral" }, t.tipo), " ", h("strong", {}, t.titulo), h("div", { class: "faint", style: "font-size:12px" }, `${t.detalle} · ${fmtDT(t.creado_en)} · ${t.origen}`)),
-        h("div", { class: "row" }, ["hecha", "descartada"].map((est) => h("button", { class: "btn sm", onclick: async () => { try { await api(`/api/tasks/${t.id}/status`, { estado: est }); reload(); } catch (e) { toast(e.message, "bad"); } } }, est === "hecha" ? "Hecha" : "Descartar")))))
-        : h("div", { class: "empty" }, "Sin tareas abiertas.")) : "");
+    h("details", { class: "card fu-gap fu-ref" }, h("summary", {}, h("strong", {}, "Cómo funciona y plantillas"), h("span", { class: "faint" }, " · la cadencia y los textos de referencia")), how,
+      h("p", { class: "faint" }, "Lo marcado en azul se llena solo con los datos de cada prospecto."), tabs, pane),
+    h("details", { class: "card fu-gap fu-ref" }, h("summary", {}, h("strong", {}, "Movimientos, pausas, perdidos y tareas"),
+        h("span", { class: "faint" }, ` · ${s.pausados.length} en pausa · ${s.perdidos.length} perdidos y bajas${s.tareas ? ` · ${s.tareas.length} tareas` : ""}`)),
+      h("div", { class: "grid cols-3 fu-gap" },
+        h("div", {}, h("h3", {}, "Últimos movimientos"), s.historial.length ? h("ul", { class: "timeline" }, s.historial.slice(0, 12).map((i) => h("li", {}, h("div", {}, `${i.negocio}: ${INT_TIPO[i.tipo] || i.tipo}`), h("div", { class: "when" }, `${relDate(i.fecha_hora)} · ${CANAL[i.canal] || i.canal}`)))) : emptyState("Sin movimientos todavía", "Cuando registres un envío o una respuesta, aparece aquí.")),
+        h("div", {}, h("h3", {}, `En pausa (${s.pausados.length})`), s.pausados.length ? s.pausados.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), h("span", { class: "muted" }, ` · retomar ${relDate(L.proximo_seguimiento)}`))) : emptyState("Nadie en pausa", "Si un prospecto te pide que lo busques más adelante, muévelo a «Seguimiento futuro» y aparece aquí con su fecha.")),
+        h("div", {}, h("h3", {}, `Perdidos y bajas (${s.perdidos.length})`), s.perdidos.length ? s.perdidos.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), " ", stateEl(L.estado_pipeline))) : emptyState("Ninguno todavía", "Aquí quedan los que no contestaron después de todos los seguimientos y los que pidieron la baja."))),
+      s.tareas ? h("div", { class: "fu-gap" }, h("h3", {}, `Tareas internas (${s.tareas.length})`),
+        s.tareas.length ? s.tareas.map((t) => h("div", { class: "row task-row" },
+          h("div", {}, h("span", { class: "badge neutral" }, t.tipo), " ", h("strong", {}, t.titulo), h("div", { class: "faint task-detail" }, `${t.detalle} · ${fmtDT(t.creado_en)} · ${t.origen}`)),
+          h("div", { class: "row" }, ["hecha", "descartada"].map((est) => h("button", { class: "btn sm", onclick: async () => { try { await api(`/api/tasks/${t.id}/status`, { estado: est }); reload(); } catch (e) { toast(e.message, "bad"); } } }, est === "hecha" ? "Hecha" : "Descartar")))))
+          : emptyState("Sin tareas abiertas", "Las tareas que lleguen de tus automatizaciones aparecen aquí.")) : null));
 };
 
 // ---------------------------------------------------------------- Rendimiento: dashboard y reportes en una sola pantalla
@@ -1581,7 +1831,7 @@ views.dashboard = async (v) => {
   // Embudo: cada etapa contra la primera (ancho) y contra la anterior (conversión).
   const fun = (r.embudo || []).filter((e) => e.etapa !== "mensaje_borrador"); const top = Math.max(1, fun[0]?.leads || 0);
   const funnel = h("div", { class: "funnel", role: "list" }, h("div", { class: "f-row f-headrow" }, h("span", { class: "f-label" }, "Etapa"), h("span", {}, ""), h("span", { class: "f-n" }, "Llegaron"), h("span", { class: "f-conv" }, "vs. anterior"), h("span", { class: "f-now" }, "Hoy aquí")),
-    fun.map((e, i) => { const prev = i ? fun[i - 1].leads : null; const conv = i ? pct(e.leads, prev) : null;
+    fun.filter((e, i) => e.leads || !i).map((e) => { const i = fun.indexOf(e); const prev = i ? fun[i - 1].leads : null; const conv = i ? pct(e.leads, prev) : null;
     return h("a", { class: "f-row", role: "listitem", href: e.ids?.length ? listHref(`llegaron a «${STATE_LABEL[e.etapa]}»`, e.ids) : null,
         title: `${e.leads} prospectos llegaron alguna vez a «${STATE_LABEL[e.etapa]}»; ${e.hoy ?? 0} siguen ahí hoy.` }, h("span", { class: "f-label" }, STATE_LABEL[e.etapa] || e.etapa),
       h("div", { class: "f-track" }, h("div", { class: `f-bar ${e.leads ? "" : "zero"}`, style: `width:${Math.max(e.leads ? 2 : 0, (100 * e.leads) / top)}%` })),
@@ -1592,27 +1842,29 @@ views.dashboard = async (v) => {
   const weeks = Object.entries(r.semanal || {}).slice(-8); const maxW = Math.max(1, ...weeks.map(([, n]) => n));
   const conf = r.calidad_evidencia || {}; const totC = (conf.alta || 0) + (conf.media || 0) + (conf.baja || 0);
   const nf = Object.entries(r.campos_no_encontrados || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const attention = [["Mensajes por aprobar", k.pendientes_aprobacion, "#/mensajes", "warn"], ["Aprobados por enviar", s.por_estado.aprobado || 0, "#/prospectos?vista=enviar", "ok"],
-    ["Candidatos en revisión", k.en_revision, "#/investigacion", "accent"]];
+  // Mismo código de color que en todo el panel: ámbar = te toca actuar; gris = nada pendiente.
+  const attention = [["Mensajes por aprobar", k.pendientes_aprobacion, "#/mensajes", "todo"], ["Aprobados por enviar", s.por_estado.aprobado || 0, "#/prospectos?vista=enviar", "todo"],
+    ["Candidatos en revisión", k.en_revision, "#/investigacion", "todo"]];
   v.append(
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Rendimiento"), h("p", {}, "Datos en vivo del CRM y de la auditoría.")),
       h("button", { class: "btn", onclick: async () => { try { const x = await api("/api/export", {}); toast(`Exportado: ${x.resultado.exportado}`, "ok"); } catch (e) { toast(e.message, "bad"); } } }, "Exportar CRM")),
     h("div", { class: "tiles" },
-      tile("Objetivo diario", h("span", {}, s.objetivo.hoy, h("small", {}, ` / ${s.objetivo.meta}`)), "Calificados (A+B) registrados hoy",
-        h("div", { class: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(s.objetivo.meta), "aria-valuenow": String(s.objetivo.hoy), "aria-label": "Avance de la meta diaria" }, h("div", { class: "meter-fill", style: `width:${goalPct}%` })), "lead"),
-      tile("Registrados, últimos 7 días", last7, prev7 || last7 ? h("span", { class: delta > 0 ? "up" : delta < 0 ? "down" : "" }, delta > 0 ? `↑ ${delta} más` : delta < 0 ? `↓ ${-delta} menos` : "Igual", ` que los 7 días anteriores (${prev7})`) : "Sin registros en las últimas dos semanas"),
+      tile("Meta del día", h("span", {}, s.objetivo.hoy, h("small", {}, ` / ${s.objetivo.meta}`)), `Mensajes enviados hoy${s.objetivo_calificados ? ` · calificados (A+B) hoy: ${s.objetivo_calificados.hoy} de ${s.objetivo_calificados.meta}` : ""}`,
+        h("div", { class: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(s.objetivo.meta), "aria-valuenow": String(s.objetivo.hoy), "aria-label": "Mensajes enviados hoy" }, h("div", { class: "meter-fill", style: `width:${goalPct}%` })), "lead"),
+      tile("Registrados, últimos 7 días", last7, prev7 || last7 ? h("span", {}, h("span", { class: delta > 0 ? "up" : delta < 0 ? "down" : "" }, delta > 0 ? `↑ ${delta} más` : delta < 0 ? `↓ ${-delta} menos` : "Igual"), " ", `que los 7 días anteriores (${prev7})`) : "Sin registros en las últimas dos semanas"),
       tile("Tasa de respuesta", k.tasa_respuesta != null ? `${k.tasa_respuesta}%` : "—", k.contactados ? `${k.respuestas} de ${k.contactados} prospectos contactados contestaron${(Ls.bajas || []).length ? `; aparte, ${Ls.bajas.length} pidi${Ls.bajas.length === 1 ? "ó" : "eron"} la baja` : ""}` : "Aún no hay contactos registrados",
         null, "", Ls.respondieron?.length ? listHref("contestaron", Ls.respondieron) : null),
       tile("Contactados", k.contactados, "Prospectos a los que ya se les mandó el primer mensaje", null, "", Ls.contactados?.length ? listHref("contactados", Ls.contactados) : null),
-      tile("Reuniones y cierres", h("span", {}, k.reuniones, h("small", {}, " reuniones")), `${k.ganados} cliente${k.ganados === 1 ? "" : "s"} cerrado${k.ganados === 1 ? "" : "s"}${k.tasa_conversion != null ? ` · ${k.tasa_conversion}% de los contactados` : ""}`,
+      tile("Reuniones y cierres", h("span", {}, k.reuniones, " ", h("small", {}, k.reuniones === 1 ? "reunión" : "reuniones")), `${k.ganados} cliente${k.ganados === 1 ? "" : "s"} cerrado${k.ganados === 1 ? "" : "s"}${k.tasa_conversion != null ? ` · ${k.tasa_conversion}% de los contactados` : ""}`,
         null, "", Ls.reuniones?.length ? listHref("con reunión", Ls.reuniones) : null)),
     h("div", { class: "grid perf-main" },
       h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Conversión por etapa"), h("span", { class: "faint" }, "«Llegaron» cuenta a todos los que pasaron alguna vez por la etapa; «Hoy aquí», a los que siguen en ella. Haz clic en una etapa para ver quiénes son.")),
         fun.length && top ? funnel : emptyState("Sin datos de embudo", "El embudo se llena a medida que los prospectos avanzan."),
+        fun.some((e, i) => i && !e.leads) ? h("p", { class: "f-zero" }, h("strong", {}, "Todavía en 0: "), fun.filter((e, i) => i && !e.leads).map((e) => STATE_LABEL[e.etapa] || e.etapa).join(" · "), ". Aparecen arriba en cuanto un prospecto llegue.") : null,
         repliedWhere()),
       h("div", { class: "stack" },
-        h("div", { class: "card" }, h("h2", {}, "Requiere atención"), h("div", { class: "attn" }, attention.map(([label, n, href, tone]) =>
-          h("a", { class: `attn-row ${n ? "" : "zero"}`, href }, h("span", { class: `q-dot ${n ? tone : "muted"}` }), h("span", { class: "attn-label" }, label), h("strong", {}, n || 0))))),
+        h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Requiere atención"), h("span", { class: "legend-bar" }, h("span", { class: "state todo" }, "te toca"), h("span", { class: "state final" }, "nada pendiente"))), h("div", { class: "attn" }, attention.map(([label, n, href]) =>
+          h("a", { class: `attn-row ${n ? "" : "zero"}`, href }, h("span", { class: `state ${n ? "todo" : "final"}`, "aria-hidden": "true" }), h("span", { class: "attn-label" }, label), h("strong", {}, n || 0))))),
         h("div", { class: "card" }, h("h2", {}, "Dónde están hoy"), h("p", { class: "faint" }, `Los ${k.registrados} prospectos según su etapa actual.`),
           h("div", {}, Object.entries(s.por_estado).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([st, n]) => h("a", { class: "hbar-link", href: `#/prospectos?estado=${st}` }, hbar(STATE_LABEL[st] || st, n, k.registrados))))))),
     h("div", { class: "grid perf-act" },
@@ -1634,7 +1886,7 @@ views.dashboard = async (v) => {
           h("div", { class: "legend" }, [["alta", "vistos en navegador"], ["media", "leídos automáticamente"], ["baja", "solo en buscador"]].map(([c, l]) => h("span", {}, h("i", { class: `lg sb-${c}` }), `${conf[c] || 0} ${l}`)))]
           : h("p", { class: "muted" }, "Sin evidencias estructuradas registradas todavía."),
         nf.length ? [h("h3", { style: "margin-top:16px" }, "Datos que más seguido no se encuentran publicados"), nf.map(([c, n]) => hbar(CAMPO[c] || c, n, Math.max(...nf.map((x) => x[1]))))] : null,
-        h("p", { class: "faint", style: "font-size:12px;margin:12px 0 0" }, r.revision ? `Revisión: ${r.revision.pendientes} pendientes · ${r.revision.rechazados} rechazados. ` : "", r.tiempo_investigacion || "")),
+        h("p", { class: "faint", style: "font-size:12px;margin:12px 0 0" }, [r.revision ? `Revisión: ${r.revision.pendientes} pendientes · ${r.revision.rechazados} rechazados.` : "", r.tiempo_investigacion || ""].filter(Boolean).join(" "))),
       h("div", { class: "card" }, h("h2", {}, "Actividad reciente"),
         s.recientes.length ? h("ul", { class: "timeline" }, s.recientes.slice(0, 8).map((e) => h("li", {}, h("div", {}, h("strong", {}, EVENTO[e.evento] || e.evento.replace(/[._]/g, " ")),
           e.entidad ? [" · ", names[e.entidad] ? h("a", { href: `#/prospectos/${e.entidad}` }, names[e.entidad]) : h("span", { class: "muted" }, e.entidad)] : null),
@@ -1686,9 +1938,13 @@ views.configuracion = async (v) => {
     status,
     h("h2", { class: "section-title" }, "Metas y mercado"),
     h("div", { class: "grid cols-3" },
-      h("div", { class: "card" }, h("h3", {}, "Meta diaria"), h("p", { class: "faint" }, "Prospectos calificados (A o B) que quieres por día."),
-        h("div", { class: "row" }, h("input", { class: "input", type: "number", min: 1, max: 500, value: cfg.objetivo_diario_calificados, id: "goal", style: "width:110px", "aria-label": "Meta diaria" }),
-          h("button", { class: "btn primary", onclick: () => save({ objetivo_diario_calificados: +$("#goal").value }) }, "Guardar"))),
+      h("div", { class: "card" }, h("h3", {}, "Metas diarias"),
+        h("p", { class: "faint" }, "Meta del día: mensajes enviados (iniciales y seguimientos). Es la que ves en Hoy, Aprobar mensajes, Rendimiento y el menú."),
+        h("div", { class: "row" }, h("input", { class: "input", type: "number", min: 1, max: 500, value: cfg.objetivo_diario_envios || cfg.objetivo_diario_calificados, id: "goal-env", style: "width:110px", "aria-label": "Mensajes por día" }),
+          h("button", { class: "btn primary", onclick: () => save({ objetivo_diario_envios: +$("#goal-env").value }) }, "Guardar")),
+        h("p", { class: "faint fu-gap" }, "Prospectos calificados (A o B) por día que se buscan en la investigación."),
+        h("div", { class: "row" }, h("input", { class: "input", type: "number", min: 1, max: 500, value: cfg.objetivo_diario_calificados, id: "goal", style: "width:110px", "aria-label": "Calificados por día" }),
+          h("button", { class: "btn", onclick: () => save({ objetivo_diario_calificados: +$("#goal").value }) }, "Guardar"))),
       h("div", { class: "card" }, h("h3", {}, "Nichos"), h("p", { class: "faint" }, "En qué tipo de negocios buscar, por prioridad."), cfg.nichos.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activo, onchange: (e) => { cfg.nichos[i].activo = e.target.checked; save({ nichos: cfg.nichos }); } }),
         h("span", {}, h("strong", {}, `${n.prioridad}. ${n.nombre}`), h("br"), h("span", { class: "faint", style: "font-size:12px" }, n.motivo))))),
       h("div", { class: "card" }, h("h3", {}, "Ciudades"), h("p", { class: "faint" }, "Dónde buscar."), cfg.ciudades.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activa, onchange: (e) => { cfg.ciudades[i].activa = e.target.checked; save({ ciudades: cfg.ciudades }); } }), `${n.nombre}, ${n.estado_mx}`)),
@@ -1698,6 +1954,7 @@ views.configuracion = async (v) => {
     h("div", { class: "card" },
       h("p", {}, h("strong", {}, "Clase A: "), `${cl.A.total_min} puntos o más, con al menos ${cl.A.senales_min} problemas detectados y un contacto verificado. `,
         h("strong", {}, "Clase B: "), `${cl.B.total_min} puntos o más y al menos ${cl.B.senales_min} problema detectado. `,
+        h("strong", {}, "Clase C: "), `de ${cl.descartado_si_total_menor_a} a ${cl.B.total_min - 1} puntos (o sin los problemas mínimos de B): se guarda como referencia, pero no lleva mensaje. `,
         h("span", { class: "muted" }, `Con menos de ${cl.descartado_si_total_menor_a} puntos se descarta.`)),
       h("details", {}, h("summary", {}, "Cuántos puntos da cada problema"),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Problema"), h("th", {}, "Puntos"))),
@@ -1721,15 +1978,15 @@ views.prospeccion = async (v) => {
   const vivo = p.investigador_visto && Date.now() - Date.parse(p.investigador_visto) < 2 * 3600e3;
   const src = {
     denue: p.denue ? { ok: true, txt: "DENUE (INEGI): conectado." }
-      : { ok: false, txt: "DENUE (INEGI): sin conectar.", fix: "Una persona saca el token gratis en el sitio de INEGI (DENUE) y lo carga en la app Terminal con: cd ~/Desktop/web-wizards-sales/cloudflare && npx wrangler secret put DENUE_TOKEN" },
-    osm: !p.investigador ? { ok: false, txt: "OpenStreetMap: sin conectar (falta el investigador del Mac).", fix: "Una persona carga el secreto WORKER_TOKEN con npx wrangler secret put WORKER_TOKEN y deja corriendo bin/ww investigator en el Mac." }
+      : { ok: false, txt: "DENUE (INEGI): sin conectar. Falta la clave gratuita de INEGI para buscar en su directorio.", fix: INTEG_HELP.find(([re]) => re.test("DENUE"))[3] },
+    osm: !p.investigador ? { ok: false, txt: "OpenStreetMap: sin conectar. Falta encender el investigador del Mac.", fix: INTEG_HELP.find(([re]) => re.test("Investigador"))[3] }
       : vivo ? { ok: true, txt: "OpenStreetMap: conectado; el investigador del Mac está trabajando." }
-      : { ok: true, warn: true, txt: `OpenStreetMap: conectado, pero el investigador del Mac no ha trabajado ${p.investigador_visto ? `desde ${relDate(p.investigador_visto)}` : "nunca"}.`, fix: "Abre la app Terminal y corre: cd ~/Desktop/web-wizards-sales && bin/ww investigator" },
+      : { ok: true, warn: true, txt: `OpenStreetMap: conectado, pero el investigador del Mac no ha trabajado ${p.investigador_visto ? `desde ${relDate(p.investigador_visto)}` : "nunca"}.`, fix: "Abre la app Terminal y corre:\ncd ~/Desktop/web-wizards-sales && bin/ww investigator\n\nDéjala abierta: el investigador sigue solo donde se quedó." },
   };
   const usable = ["denue", "osm"].filter((k) => src[k].ok);
   const status = h("div", { class: "card src-status" }, h("h3", {}, "¿Qué fuentes funcionan?"),
     h("ul", {}, Object.values(src).map((s) => h("li", { class: `chk ${s.ok && !s.warn ? "ok" : s.ok ? "warn" : "bad"}` }, h("span", { class: "chk-i" }, s.ok && !s.warn ? "✓" : s.ok ? "!" : "✕"),
-      h("div", {}, s.txt, s.fix ? h("div", { class: "faint" }, h("strong", {}, "Cómo arreglarlo: "), s.fix) : null)))),
+      h("div", { class: "cfg-item" }, s.txt), s.fix ? h("button", { class: `btn sm ${s.ok ? "" : "primary"}`, onclick: () => modal({ title: "Cómo arreglarlo", text: s.fix, confirm: "Entendido" }) }, "Cómo arreglarlo") : null))),
     !usable.length ? h("div", { class: "notice warn" }, h("strong", {}, "Por ahora no se puede buscar desde aquí: "), "no hay ninguna fuente conectada. Mientras tanto, pídele a Claude en la terminal, por ejemplo: «busca 10 dentistas en Puebla». Así se han conseguido todos tus prospectos hasta hoy.") : null);
   const form = h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault(); const f = e.target;
@@ -1764,7 +2021,7 @@ views.prospeccion = async (v) => {
     if (r.estado === "completada") return ["ok", "Terminada"];
     if (r.estado === "fallida" || /error|fall/i.test(r.mensaje || "")) return ["bad", "Falló", humanize(r.mensaje || ""), "Revisa qué falta arriba en «¿Qué fuentes funcionan?» y lanza una búsqueda nueva."];
     if (pend && !p.investigador) return ["bad", "Detenida", `Tiene ${pend} negocio(s) esperando revisión, pero el investigador del Mac no está conectado (falta WORKER_TOKEN).`, src.osm.fix];
-    if (pend && !vivo) return ["bad", "Detenida", `Tiene ${pend} negocio(s) esperando revisión y el investigador del Mac no está corriendo.`, "Para retomarla, abre la app Terminal y corre: cd ~/Desktop/web-wizards-sales && bin/ww investigator. Continúa sola donde se quedó."];
+    if (pend && !vivo) return ["bad", "Detenida", `Tiene ${pend} negocio(s) esperando revisión y el investigador del Mac no está corriendo.`, "Abre la app Terminal y corre:\ncd ~/Desktop/web-wizards-sales && bin/ww investigator\n\nContinúa sola donde se quedó."];
     if (!r.encontrados && daysSince(r.creado_en) >= 1) return ["bad", "Sin resultados", usedDenue && !p.denue ? "Se pidió buscar en DENUE, pero DENUE no tiene token, así que no devolvió nada." : usedOsm && !p.investigador ? "OpenStreetMap necesita el investigador del Mac, que no está conectado." : "Las fuentes no encontraron negocios con esos filtros.",
       usedDenue && !p.denue ? src.denue.fix : "Prueba otra ciudad o nicho, o pídele a Claude en la terminal: «busca 10 dentistas en Puebla»."];
     return ["info", "Buscando"];
@@ -1781,12 +2038,14 @@ views.prospeccion = async (v) => {
         h("p", { class: "faint", style: "margin:6px 0" }, `Qué se buscó: hasta ${r.cantidad} calificados, puntaje mínimo ${r.criterios?.puntaje_min ?? "—"}, clases ${(r.criterios?.clases || []).join(", ") || "—"}, en ${fuenteTxt(r.fuentes)}.`),
         h("div", { class: "meter", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Avance" }, h("div", { class: "meter-fill", style: `width:${pct}%` })),
         h("p", { style: "margin:8px 0 0" }, `${r.encontrados || 0} encontrados · ${r.duplicados || 0} ya estaban · ${r.investigados || 0} revisados · ${r.calificados || 0} calificados de ${r.cantidad} · ${r.en_revision || 0} esperando tu revisión`),
-        why ? h("div", { class: "notice bad", style: "margin-top:8px" }, h("strong", {}, "Por qué: "), why, fix ? h("div", {}, h("strong", {}, "Cómo retomarla: "), fix) : null)
+        why ? h("div", { class: "notice bad", style: "margin-top:8px" }, h("strong", {}, "Por qué: "), why, fix ? h("div", { class: "fix-row" }, h("button", { class: "btn sm", onclick: () => modal({ title: "Cómo retomarla", text: fix, confirm: "Entendido" }) }, "Cómo arreglarlo")) : null)
           : r.mensaje ? h("p", { class: "faint", style: "margin:6px 0 0;font-size:13px" }, humanize(r.mensaje)) : null); }))
       : h("div", { class: "card empty" }, "Todavía no hay búsquedas."));
 };
 
 // ---------------------------------------------------------------- router
+const LOADING = { hoy: "Cargando tu día…", prospeccion: "Cargando tus búsquedas…", dashboard: "Cargando tus números…", prospectos: "Cargando tus prospectos…", pipeline: "Cargando el pipeline…",
+  investigacion: "Cargando los candidatos…", mensajes: "Cargando tus mensajes…", seguimientos: "Cargando tus seguimientos…", reportes: "Cargando tus números…", configuracion: "Cargando la configuración…" };
 const TITLES = { hoy: "Hoy", prospeccion: "Buscar negocios", dashboard: "Rendimiento", prospectos: "Prospectos", pipeline: "Pipeline", investigacion: "Investigación", mensajes: "Aprobar mensajes", seguimientos: "Seguimientos", reportes: "Rendimiento", configuracion: "Configuración" };
 let LAST_ROUTE = "", VIEW_KEYDOWN = null;  // atajos de la vista activa; se limpian al cambiar de pantalla
 function setMenu(open) {
@@ -1800,8 +2059,11 @@ async function route() {
   const navKey = key === "reportes" ? "dashboard" : key;
   document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.route === navKey; a.classList.toggle("active", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
   $("#page-title").textContent = TITLES[key]; document.title = `${TITLES[key]} · Web Wizards Sales OS`; setMenu(false);
-  const changed = location.hash !== LAST_ROUTE; LAST_ROUTE = location.hash; VIEW_KEYDOWN = null;
-  const v = $("#view"); v.replaceChildren(skeleton());
+  const changed = location.hash !== LAST_ROUTE; LAST_ROUTE = location.hash; VIEW_KEYDOWN = null; ON_RESIZE = null;
+  const v = $("#view"); const label = param && key === "prospectos" ? "Cargando la ficha…" : LOADING[key]; const sk = skeleton(label); v.replaceChildren(sk);
+  // Si tarda más de lo normal, lo dice (y ofrece reintentar) en vez de quedarse en el esqueleto.
+  const slow = setTimeout(() => { const l = sk.querySelector(".sk-label"); if (l && sk.parentNode) { l.textContent = `${label.replace(/…$/, "")} está tardando más de lo normal. Sigue cargando…`; l.classList.add("sk-slow");
+    l.append(" ", h("button", { class: "btn sm", onclick: route }, "Reintentar")); } }, 6000);
   try {
     const box = h("div"); const add = box.append.bind(box);
     box.append = (...kids) => add(...kids.flat(Infinity).filter((x) => x != null && x !== false));  // nunca "null" en pantalla
@@ -1810,6 +2072,7 @@ async function route() {
     if (changed) { const h1 = v.querySelector("h1"); if (h1) { h1.setAttribute("tabindex", "-1"); h1.focus({ preventScroll: true }); } window.scrollTo(0, 0); }
   }
   catch (e) { v.replaceChildren(h("div", { class: "card" }, h("h2", {}, "No se pudo cargar esta sección"), h("p", { class: "muted" }, e.message), h("button", { class: "btn", onclick: route }, "Reintentar"))); }
+  finally { clearTimeout(slow); }
   refreshCounts();
 }
 
@@ -1868,7 +2131,7 @@ async function refreshCounts() {
     $("#c-leads").textContent = s.kpis.registrados; $("#c-review").textContent = s.kpis.en_revision || ""; $("#c-drafts").textContent = s.kpis.pendientes_aprobacion || "";
     const t = await api("/api/today"); const n = t.acciones.length + t.seguimientos.length + t.por_enviar.length + t.sin_accion.length; $("#c-today").textContent = n || "";
     const g = s.objetivo, box = $("#nav-goal");
-    if (g && box) { box.hidden = false; $("#nav-goal-n").textContent = `${g.hoy} / ${g.meta}`; $("#nav-goal-bar").style.width = `${Math.min(100, (100 * g.hoy) / Math.max(1, g.meta))}%`;
+    if (g && box) { box.hidden = false; $("#nav-goal-n").textContent = `${g.hoy} / ${g.meta}`; $("#nav-goal-label") && ($("#nav-goal-label").textContent = "Enviados hoy"); $("#nav-goal-bar").style.width = `${Math.min(100, (100 * g.hoy) / Math.max(1, g.meta))}%`;
       const d = t.racha?.dias || 0; $("#nav-goal-streak").textContent = d ? `Racha: ${d} día${d === 1 ? "" : "s"} seguido${d === 1 ? "" : "s"}` : "Empieza tu racha hoy"; }
   } catch {}
 }
@@ -1900,6 +2163,7 @@ async function init() {
       else if (VIEW_KEYDOWN && !e.metaKey && !e.ctrlKey && !e.altKey && !typingInField(e) && !$(".modal-back")) VIEW_KEYDOWN(e);
     });
     window.addEventListener("hashchange", route);
+    window.addEventListener("resize", () => ON_RESIZE?.());
   }
   route();
 }

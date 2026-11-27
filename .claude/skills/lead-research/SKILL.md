@@ -70,6 +70,8 @@ Recopilar únicamente datos publicados por el propio negocio o en su ficha públ
 | Servicios | Solo los listados por el negocio; citar la URL. |
 | Reseñas | Número, calificación y, si aplica, citas breves (≤20 palabras) de reseñas relevantes con fecha. Sin nombres de los autores. |
 
+**Nombre del contacto y correo (prioridad para el envío):** buscarlos activamente en las páginas «Nosotros», «Equipo» o «Contacto», el pie del sitio, la sección «Información» de su Facebook y el perfil del negocio en Doctoralia (médico titular que el propio perfil presenta). Si aparecen, llenar `decisor_nombre` (como se presenta: «Dra. Mariana López») con `decisor_fuente_url`, y `email_publico`. Las mismas reglas de arriba: solo lo que el negocio publica, nunca deducido.
+
 Si un dato no se encuentra: dejarlo vacío y añadirlo a `campos_no_encontrados`.
 
 ### Paso 4 — Señales de oportunidad

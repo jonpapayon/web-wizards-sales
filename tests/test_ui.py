@@ -102,15 +102,15 @@ class RenderWithoutBrowser(unittest.TestCase):
 
     def test_real_crm_rendered(self):
         out = self.run_render(REPO, ["prospectos=WW-20261111-001", "prospectos=Oral Health", "prospectos/WW-20261111-003=Registrar baja",
-                                     "pipeline=Pendiente de aprobación", "mensajes=Aprobar y pasar al siguiente", "investigacion=Evidencia por prospecto",
-                                     "dashboard=Objetivo diario"])
+                                     "pipeline=Pendiente de aprobación", "mensajes=Cola de envío", "investigacion=Evidencia por prospecto",
+                                     "dashboard=Meta del día"])
         self.assertIn("CRM real", out)
 
     def test_demo_all_sections(self):
         root = temp_root()
         try:
-            out = self.run_render(root, ["hoy=Por aprobar", "hoy=Próximos 7 días", "dashboard=Objetivo diario", "prospectos=DEMO Spa Luna", "buscar:luna=DEMO Spa Luna", "buscar:0000 0004=DEMO Consultorio", "pipeline=Demo programada",
-                                         "investigacion=Área de revisión", "mensajes=Copiar", "seguimientos=Esta semana",
+            out = self.run_render(root, ["hoy=mensajes enviados hoy", "hoy=En cola", "dashboard=Meta del día", "prospectos=DEMO Spa Luna", "buscar:luna=DEMO Spa Luna", "buscar:0000 0004=DEMO Consultorio", "pipeline=Demo programada",
+                                         "investigacion=Área de revisión", "mensajes=Cola de envío", "seguimientos=Esta semana",
                                          "reportes=Conversión por etapa", "configuracion=Envíos y respuestas automáticas"])
             self.assertIn("MODO DEMOSTRACIÓN", out)
         finally:
@@ -140,8 +140,8 @@ class RenderWorkerBackend(unittest.TestCase):
                         socket.create_connection(("127.0.0.1", port), timeout=0.2).close(); break
                     except OSError:
                         time.sleep(0.1)
-                checks = ["dashboard=Objetivo diario", "prospectos=Clínica Dental Aiteli", "prospectos/WW-20261111-003=Registrar baja", "pipeline=Pendiente de aprobación",
-                          "investigacion=Evidencia por prospecto", "mensajes=Qué encontró la investigación", "seguimientos=Tareas internas",
+                checks = ["dashboard=Meta del día", "prospectos=Clínica Dental Aiteli", "prospectos/WW-20261111-003=Registrar baja", "pipeline=Pendiente de aprobación",
+                          "investigacion=Evidencia por prospecto", "mensajes=Cola de envío", "seguimientos=Tareas internas",
                           "reportes=Conversión por etapa", "configuracion=INEGI DENUE", "prospeccion=¿Qué fuentes funcionan?"]
                 out = subprocess.run([NODE, str(REPO / "tests" / "ui_render.mjs"), str(port), *checks], capture_output=True, text=True, timeout=120,
                                      env=dict(os.environ, WW_UI_LOGIN="ana:contraseña-de-prueba-123"))

@@ -173,6 +173,9 @@ export async function addInteraction(env, obj, actor) {
     const wa = obj.canal === "whatsapp" && L.consentimiento_whatsapp === "no";
     stmts.push(q(env, `UPDATE leads SET fecha_ultima_interaccion=?, consentimiento_whatsapp=?, fecha_consentimiento=?, fecha_actualizacion=? WHERE lead_id=?`,
       row.fecha_hora, wa ? "si_inicio_lead" : L.consentimiento_whatsapp, wa ? row.fecha_hora : L.fecha_consentimiento, nowIso(), L.lead_id));
+    // Contestó: los recordatorios que esperaban respuesta (FU1–FU3) ya no se mandan (policies/contact-cadence.md: la cadencia se detiene).
+    if (obj.tipo === "respuesta_lead") stmts.push(q(env, `UPDATE followups SET estado='cancelado', completado_en=?, notas=trim(notas || ' | cancelado: el prospecto contestó', ' |')
+      WHERE lead_id=? AND estado NOT IN ('enviado','cancelado')`, nowIso(), L.lead_id));
   }
   stmts.push(auditStmt(env, obj.direccion === "entrante" ? "respuesta.recibida" : "interaccion.registrada", actor, L.lead_id, { interaccion_id: id, tipo: row.tipo, canal: row.canal }));
   await tx(env, stmts);

@@ -275,7 +275,7 @@ def lead_summary(L):
             "whatsapp_publico", "email_publico", "puntaje_total", "clasificacion", "estado_pipeline", "fecha_registro",
             "fecha_fuente", "proximo_seguimiento", "aprobacion_estado", "fuente", "opt_out", "canal_preferido",
             "motivo_perdida", "fecha_demo", "fecha_propuesta", "monto_implementacion", "monto_mensual", "fecha_actualizacion",
-            "senales_oportunidad"]
+            "senales_oportunidad", "decisor_nombre", "zona_horaria"]
     d = {k: L.get(k, "") for k in keys}
     d["proxima_accion"] = next_action(L)
     return d
@@ -361,7 +361,10 @@ def api_summary():
                  "tasa_conversion": round(100 * len(ganados) / len(contactados), 1) if contactados else None,
                  "tasa_respuesta": round(100 * len(respuestas) / len(contactados), 1) if contactados else None},
         "listas": O,
-        "objetivo": {"meta": cfg["objetivo_diario_calificados"], "hoy": calif_hoy},
+        # Meta del día = mensajes enviados hoy (misma cuenta que streak_from › enviados_hoy y que el Worker).
+        "objetivo": {"tipo": "enviados", "meta": cfg.get("objetivo_diario_envios") or cfg["objetivo_diario_calificados"],
+                     "hoy": sum(1 for i in rows("interactions") if i.get("tipo") in ("mensaje_inicial", "seguimiento") and str(i.get("fecha_hora", "")).startswith(today_s))},
+        "objetivo_calificados": {"meta": cfg["objetivo_diario_calificados"], "hoy": calif_hoy},
         "por_estado": Counter(L["estado_pipeline"] for L in leads),
         "por_clase": Counter(L["clasificacion"] for L in leads),
         "actividad": [{"dia": d, "eventos": actividad.get(d, 0), "top": [list(x) for x in act_top[d].most_common(3)],
@@ -414,6 +417,7 @@ def api_followups():
                          "canal": L.get("canal_preferido", ""), "ciudad": L.get("ciudad", ""),
                          "clasificacion": L.get("clasificacion", ""), "puntaje_total": L.get("puntaje_total", ""),
                          "accion_texto": L.get("proxima_accion", ""),
+                         **{k: L.get(k, "") for k in ("whatsapp_publico", "telefono_publico", "email_publico", "decisor_nombre")},
                          "ultimo_contacto": max([i["fecha_hora"] for i in ints if i["lead_id"] == L["lead_id"]
                                                  and i["tipo"] in ("mensaje_inicial", "seguimiento", "llamada", "respuesta_lead")], default=""),
                          "enviados": sum(1 for i in ints if i["lead_id"] == L["lead_id"] and i["direccion"] == "saliente"
@@ -786,6 +790,11 @@ def post_routes(path, body):
             if not 1 <= v <= 500:
                 return 422, {"ok": False, "error": "El objetivo diario debe estar entre 1 y 500."}
             cfg["objetivo_diario_calificados"] = v
+        if "objetivo_diario_envios" in body:
+            v = int(body["objetivo_diario_envios"])
+            if not 1 <= v <= 500:
+                return 422, {"ok": False, "error": "La meta de mensajes debe estar entre 1 y 500."}
+            cfg["objetivo_diario_envios"] = v
         for key in ("nichos", "ciudades"):
             if key in body:
                 items = body[key]

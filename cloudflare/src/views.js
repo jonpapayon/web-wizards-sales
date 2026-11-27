@@ -20,7 +20,7 @@ const S = (v) => (v == null ? "" : String(v));
 export function leadSummary(L) {
   const keys = ["lead_id", "nombre_negocio", "nicho", "subnicho", "ciudad", "estado_mx", "sitio_web", "telefono_publico", "whatsapp_publico", "email_publico",
     "puntaje_total", "clasificacion", "estado_pipeline", "fecha_registro", "fecha_fuente", "proximo_seguimiento", "aprobacion_estado", "fuente", "opt_out", "canal_preferido",
-    "motivo_perdida", "fecha_demo", "fecha_propuesta", "monto_implementacion", "monto_mensual", "fecha_actualizacion", "senales_oportunidad"];
+    "motivo_perdida", "fecha_demo", "fecha_propuesta", "monto_implementacion", "monto_mensual", "fecha_actualizacion", "senales_oportunidad", "decisor_nombre", "zona_horaria"];
   return { ...Object.fromEntries(keys.map((k) => [k, S(L[k])])), proxima_accion: nextAction(L) };
 }
 const counter = (arr, f) => arr.reduce((m, x) => ((m[f(x)] = (m[f(x)] || 0) + 1), m), {});
@@ -64,6 +64,8 @@ export async function summary(env) {
   for (const d of Object.keys(actTop)) actTop[d] = actTop[d].sort((x, y) => y[1] - x[1]).slice(0, 3);
   const cfg = await settingsConfig(env);
   const today = todayIso();
+  // Meta del día = mensajes enviados hoy (iniciales + seguimientos): la misma cuenta que «enviados hoy» en Hoy (streakFrom).
+  const enviadosHoy = Number((await first(env, "SELECT COUNT(*) AS n FROM interactions WHERE tipo IN ('mensaje_inicial','seguimiento') AND substr(fecha_hora,1,10)=?", today))?.n || 0);
   return {
     entorno: env.WW_ENTORNO || "real",
     kpis: { investigados: leads.length + (cc.revision || 0) + (cc.rechazado || 0), registrados: leads.length, calificados: ab.length,
@@ -72,7 +74,8 @@ export async function summary(env) {
       tasa_conversion: contactados.length ? Math.round((1000 * ganados.length) / contactados.length) / 10 : null,
       tasa_respuesta: contactados.length ? Math.round((1000 * respuestas.length) / contactados.length) / 10 : null },
     listas: O,
-    objetivo: { meta: cfg.objetivo_diario_calificados || 30, hoy: ab.filter((L) => L.fecha_registro.slice(0, 10) === today).length },
+    objetivo: { tipo: "enviados", meta: cfg.objetivo_diario_envios || cfg.objetivo_diario_calificados || 30, hoy: enviadosHoy },
+    objetivo_calificados: { meta: cfg.objetivo_diario_calificados || 30, hoy: ab.filter((L) => L.fecha_registro.slice(0, 10) === today).length },
     por_estado: counter(leads, (L) => L.estado_pipeline), por_clase: counter(leads, (L) => L.clasificacion),
     actividad: days.map((d) => ({ dia: d, eventos: actMap[d] || 0, top: actTop[d] || [], calificados: ab.filter((L) => L.fecha_registro.slice(0, 10) === d).length })),
     recientes: (await all(env, "SELECT * FROM audit_log ORDER BY id DESC LIMIT 12")).map(parseAudit),
@@ -166,7 +169,8 @@ export async function followups(env) {
   const proximas = leads.filter((L) => L.proximo_seguimiento && !FINALS.includes(L.estado_pipeline))
     .map((L) => ({ lead_id: L.lead_id, negocio: L.nombre_negocio, estado: L.estado_pipeline, fecha: L.proximo_seguimiento, vencido: L.proximo_seguimiento < today, accion: nextAction(L),
       canal: L.canal_preferido, ciudad: L.ciudad, enviados: sent[L.lead_id] || 0, clasificacion: L.clasificacion, puntaje_total: L.puntaje_total,
-      accion_texto: cleanAction(L.proxima_accion), ultimo_contacto: last[L.lead_id] || "" }))
+      accion_texto: cleanAction(L.proxima_accion), ultimo_contacto: last[L.lead_id] || "",
+      whatsapp_publico: S(L.whatsapp_publico), telefono_publico: S(L.telefono_publico), email_publico: S(L.email_publico), decisor_nombre: S(L.decisor_nombre) }))
     .sort((a, b) => a.fecha.localeCompare(b.fecha));
   const fus = (await all(env, "SELECT * FROM followups ORDER BY fecha_programada")).map((f) => ({ ...f, negocio: by[f.lead_id]?.nombre_negocio || "",
     vencido: !["enviado", "cancelado"].includes(f.estado) && f.fecha_programada < today }));

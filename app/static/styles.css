@@ -720,3 +720,131 @@ details.card > summary { cursor: pointer; }
 .fu-forlead { margin: 10px 0; }
 .contact-name { margin: 4px 0 8px; font-size: 14px; }
 .bulk-note p { margin: 0 0 4px; white-space: normal; overflow: visible; }
+/* Control por prospecto (ficha › Resumen): seis pasos en una sola pantalla */
+.ctl { display: grid; gap: 12px; margin-bottom: 16px; }
+.ctl-step { margin-top: 0; display: grid; gap: 10px; }
+.ctl-step h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.ctl-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: #a9c8ff; font-size: 12px; font-weight: 700; flex: none; }
+.ctl-kv { grid-template-columns: 140px 1fr; }
+.ctl-step .next-box { max-width: none; }
+.ctl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ctl-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.ctl-list li small { flex-basis: 100%; }
+.ctl-when { font-size: 15px; }
+.ctl-when .muted { font-size: 13px; margin-top: 2px; }
+.fu-hint { font-size: 13px; }
+.rv-links { gap: 8px; padding-top: 4px; }
+.fu-card.fu-focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* ── Ronda 5 (2026-11-27): nada cortado a mitad de palabra, un solo botón principal, vacíos que guían ── */
+/* 1. Texto completo: se envuelve en lugar de recortarse (los recortes que quedan los hace preview() en límite de palabra) */
+.content { max-width: 1760px; }
+.main { overflow-x: clip; }
+.hbar { grid-template-columns: minmax(140px, 210px) 1fr 44px; }
+.hbar .lbl, .f-label, .bd-name, .q-main strong, .rv-main strong, .pal-main strong { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: break-word; }
+.bd-name { max-width: 200px; }
+.f-row { grid-template-columns: minmax(150px, 200px) 1fr 56px 72px 64px; }
+.rv-prev { display: block; -webkit-line-clamp: none; overflow: visible; }
+.tile-more { white-space: nowrap; }
+/* Tabla de prospectos: primera columna fija y aviso de que hay más columnas a la derecha */
+.table-scroll { position: relative; }
+.table-scroll::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 36px; pointer-events: none; opacity: 0;
+  background: linear-gradient(90deg, transparent, rgba(0,0,0,.45)); transition: opacity var(--t-fast) var(--ease); border-radius: 0 var(--radius) var(--radius) 0; }
+.table-scroll.more-right::after { opacity: 1; }
+.more-hint { display: none; font-size: var(--fs-xs); color: var(--muted); margin: 0 0 var(--s2); }
+.table-scroll.more-right + .more-hint, .more-hint.on { display: block; }
+.leads-table th:first-child, .leads-table td.biz { position: sticky; left: 0; z-index: 2; background: var(--surface); }
+.leads-table th:first-child { z-index: 3; }
+.leads-table tbody tr:hover td.biz { background: var(--surface-2); }
+.table-wrap.scrolled .leads-table th:first-child, .table-wrap.scrolled .leads-table td.biz { box-shadow: 6px 0 10px -6px rgba(0,0,0,.6); }
+.leads-table td.biz { min-width: 240px; max-width: 320px; }
+.leads-table td.biz small { white-space: nowrap; }
+.leads-table td.site { max-width: 220px; overflow: visible; white-space: normal; overflow-wrap: normal; word-break: normal; }
+.leads-table td.contact span { display: inline; }
+.leads-table td.next { min-width: 220px; max-width: 340px; }
+.leads-table td { padding-top: 9px; padding-bottom: 9px; }
+/* 2. Botones: una sola acción principal; las demás, suaves o en «Más acciones» */
+.btn.soft { background: var(--accent-soft); border-color: #2b4a80; color: #cfe0ff; }
+.btn.soft:hover { border-color: var(--accent); }
+.menu-list .menu-item[disabled] { opacity: .45; cursor: not-allowed; }
+.rv-filters { gap: var(--s3); }  /* una fila en escritorio; en pantallas angostas se acomoda sin cortar el menú */
+.rv-filters .chips { flex-wrap: wrap; }
+.rv-filters .chip { padding: 4px 11px; }
+.rv-filters .chip { white-space: nowrap; }
+.rv-filters .menu-list { left: auto; right: 0; min-width: 220px; padding: var(--s3); gap: var(--s2); }
+.filter-sep { width: 1px; align-self: stretch; background: var(--border); flex: none; }
+.city-input { width: 170px; }
+/* 3. Pipeline: columnas en cero, angostas y con el siguiente paso */
+.col.col-zero { min-height: 0; align-self: start; background: transparent; border-style: dashed; }
+.col.col-zero .col-body { padding: 4px 14px 14px; }
+.col-next { font-size: var(--fs-sm); color: var(--muted); line-height: 1.45; }
+.col-next strong { color: var(--text); display: block; margin-bottom: 2px; font-weight: 600; }
+.f-zero { font-size: var(--fs-sm); color: var(--muted); margin: var(--s3) 0 0; padding-top: var(--s3); border-top: 1px dashed var(--border); }
+/* 4. Carga: el esqueleto aparece sin parpadeo y dice qué se carga */
+.sk-page { animation: sk-in .25s ease .15s both; }
+@keyframes sk-in { from { opacity: 0; } to { opacity: 1; } }
+.sk-label { color: var(--muted); font-size: var(--fs-sm); display: flex; align-items: center; gap: var(--s2); }
+.sk-label::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border-2); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+.sk-slow { color: var(--text); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sk-page, .sk-label::before { animation: none; } }
+/* 5. Una sola leyenda: A verde, B azul, C gris (prioridad baja); puntos de etapa con el mismo significado en todas las secciones */
+.badge.C { background: var(--surface-2); color: #c3cad6; border-color: var(--border-2); }
+.state.final::before, .state.paused::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.legend-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); font-size: var(--fs-xs); color: var(--muted); margin: 0 0 var(--s3); }
+.legend-bar .state { font-size: var(--fs-xs); color: var(--muted); }
+.legend-bar .badge { font-size: 11px; }
+.legend-bar .lg-group { display: inline-flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.legend-bar .lg-title { color: var(--faint); font-weight: 600; }
+/* Plantillas: contenido normal (no ámbar) y variables sin rellenar como etiqueta, no como error */
+.md blockquote { border-left-color: var(--border-2); background: var(--surface-2); color: var(--text); }
+.tpl-var { display: inline-block; padding: 0 6px; margin: 0 1px; border-radius: 6px; border: 1px dashed var(--border-2); color: #a9c8ff; background: var(--accent-soft); font-size: .92em; line-height: 1.5; }
+/* 7. Hoy: la meta con más presencia; listas plegables */
+.mission-goal .goal-label { font-size: 18px; }
+.meter.big { height: 16px; }
+details.q-group > summary { list-style: none; cursor: pointer; }
+details.q-group > summary::-webkit-details-marker { display: none; }
+details.q-group > summary .q-head::after { content: "▸"; color: var(--muted); font-size: 12px; margin-left: 2px; order: 99; transition: transform var(--t-fast) var(--ease); }
+details.q-group[open] > summary .q-head::after { transform: rotate(90deg); }
+details.q-group > summary h2 { color: var(--text); }
+.q-group + .q-group { margin-top: var(--s4); }
+/* Avisos con botón «Cómo arreglarlo» en lugar de comandos */
+.fix-row { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; margin-top: 4px; }
+/* 8. Teléfono: sin desplazamiento lateral; tableros y paneles dobles apilados */
+@media (max-width: 860px) {
+  .kanban.phases { grid-template-columns: 1fr !important; grid-auto-flow: row; grid-auto-columns: auto; overflow-x: visible; }
+  .col { min-height: 0; }
+  .rv-filters { flex-wrap: wrap; overflow-x: visible; }
+  .rv-filters .chips { flex-wrap: wrap; }
+  .city-input { width: 100%; }
+  .toolbar > select.input, .toolbar > .input { flex: 1 1 140px; }
+  .leads-table td.biz { min-width: 170px; max-width: 200px; }
+  .pstats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .f-row { grid-template-columns: 110px 1fr 40px 48px 48px; }
+  .hbar { grid-template-columns: minmax(96px, 130px) 1fr 36px; }
+  .fu-head { flex-wrap: wrap; }
+}
+.leads-table td.biz small .mono { font-size: 11px; }
+.rv-filters details.menu { display: inline-flex; align-self: center; }
+@media (max-width: 560px) { #page-title { display: none; } }  /* el título ya está en la página; en la barra se cortaba */
+@media (max-width: 420px) { #who-btn { display: none; } }
+
+/* ── Ronda 6 (2026-11-27): envío en cadena, un solo siguiente paso, datos de contacto a la mano ── */
+.btn kbd { margin-left: 6px; background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.18); color: inherit; font-size: 10.5px; line-height: 16px; }
+.next-step { display: grid; gap: 6px; border-color: #253f6b; background: linear-gradient(160deg, rgba(76,141,255,.14), var(--surface) 60%); margin-bottom: var(--s3); padding: var(--s5) var(--s6); }
+.next-step h2 { margin: 0; font-size: var(--fs-xl); }
+.next-step p { margin: 0; }
+.next-step .row { margin-top: var(--s2); }
+.next-kicker { font-size: var(--fs-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #a9c8ff; }
+.queue-line { margin: 0 0 var(--s5); font-size: var(--fs-sm); }
+.rv-step { font-size: var(--fs-sm); }
+.contact-who { font-size: var(--fs-sm); }
+.fu-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr)); align-items: start; }
+.fu-card { cursor: default; }
+.fu-meta { gap: var(--s2); margin-top: 2px; font-size: var(--fs-sm); }
+.fu-acts { gap: var(--s2); }
+.fu-ref > summary { padding: 2px 0; }
+.task-row { justify-content: space-between; border-bottom: 1px solid var(--border); padding: 8px 0; }
+.task-detail { font-size: 12px; }
+.rv-keys { color: var(--muted); }
+.rv-keys kbd { color: var(--text); }

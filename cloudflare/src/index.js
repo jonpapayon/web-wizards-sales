@@ -224,6 +224,7 @@ async function postRoutes(env, path, b, s, actor) {
   if (path === "/api/config") {
     const cfg = await views.settingsConfig(env);
     if ("objetivo_diario_calificados" in b) { const v = parseInt(b.objetivo_diario_calificados, 10); if (!(v >= 1 && v <= 500)) throw new CRMError("El objetivo diario debe estar entre 1 y 500."); cfg.objetivo_diario_calificados = v; }
+    if ("objetivo_diario_envios" in b) { const v = parseInt(b.objetivo_diario_envios, 10); if (!(v >= 1 && v <= 500)) throw new CRMError("La meta de mensajes debe estar entre 1 y 500."); cfg.objetivo_diario_envios = v; }
     for (const k of ["nichos", "ciudades"]) if (k in b) { if (!Array.isArray(b[k]) || !b[k].every((x) => x && typeof x === "object" && x.nombre)) throw new CRMError(`Formato inválido en ${k}.`); cfg[k] = b[k].slice(0, 100); }
     await tx(env, [q(env, "INSERT OR REPLACE INTO settings (clave,valor,actualizado_en,actualizado_por) VALUES ('sales_os',?,?,?)", JSON.stringify(cfg), nowIso(), actor),
       auditStmt(env, "config.actualizada", actor, "settings", Object.fromEntries(Object.entries(b).filter(([k]) => k !== "por")))]);
