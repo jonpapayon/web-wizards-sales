@@ -6,6 +6,14 @@ import { CRMError, nowIso, todayIso, TRANSITIONS, FINALS, AGENT_NAMES, HEADERS, 
   findDuplicates, suppressedHits, leadKeys, contactDayProblem, normalizeName, domainOf, isGeneric, tzFor, toCell, SCHEMA } from "./rules.js";
 
 const READ_ONLY = new Set(["lead_id", "fecha_registro", "fuente", "fuente_url", "fecha_fuente", "opt_out", "fecha_opt_out"]);
+// La fecha vive en proximo_seguimiento; el texto de la acción no debe llevarla (antes se pegaba « · AAAA-MM-DD» al guardar y se repetía).
+export const cleanAction = (s) => String(s || "").replace(/\s*·\s*\d{4}-\d{2}-\d{2}/g, "").trim();
+// Siguiente día hábil (lunes a sábado, sin festivos), para el plazo de respuesta de policies/contact-cadence.md §3.
+function nextContactDay(from, n = 1) {
+  const d = new Date(`${from}T12:00:00Z`);
+  while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (!contactDayProblem(d.toISOString().slice(0, 10))) n--; }
+  return d.toISOString().slice(0, 10);
+}
 const strRow = (L) => Object.fromEntries(HEADERS.lead.map((k) => [k, L[k] == null ? "" : String(L[k])]));
 
 export async function getLead(env, id) {
@@ -58,6 +66,7 @@ export async function updateLead(env, leadId, changes, actor, nota = "", approve
     if (p) throw new CRMError(`proximo_seguimiento cae en ${p}; elige un día hábil (policies/contact-cadence.md §4).`);
   }
   const M = { ...L, ...Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, toCell(v)])) };
+  M.proxima_accion = cleanAction(M.proxima_accion);  // también limpia registros viejos con la fecha repetida al primer cambio
   const stmts = [];
   if (FINALS.includes(nw)) {
     M.proximo_seguimiento = ""; M.proxima_accion = "";
@@ -167,6 +176,13 @@ export async function addInteraction(env, obj, actor) {
   }
   stmts.push(auditStmt(env, obj.direccion === "entrante" ? "respuesta.recibida" : "interaccion.registrada", actor, L.lead_id, { interaccion_id: id, tipo: row.tipo, canal: row.canal }));
   await tx(env, stmts);
+  // Si contestó y seguía en Primer contacto (o en pausa), pasa a «Respondió» con plazo de respuesta de 1 día hábil (contact-cadence §3).
+  // Las bajas no llegan por aquí: se registran con suppressLead.
+  if (obj.direccion === "entrante" && obj.tipo === "respuesta_lead" && ["contactado", "pausado"].includes(L.estado_pipeline)) {
+    await updateLead(env, L.lead_id, { estado_pipeline: "en_conversacion", proxima_accion: "Responder su mensaje", proximo_seguimiento: nextContactDay(todayIso()) }, actor,
+      "Contestó: pasa a Respondió automáticamente");
+    return { registrada: id, etapa: "en_conversacion" };
+  }
   return { registrada: id };
 }
 
@@ -202,7 +218,9 @@ export async function followupStatus(env, id, estado, nota, actor) {
 
 // ------------------------------------------------------------------ área de revisión
 export async function candidateChecks(env, c, leads, supp) {
-  const cand = JSON.parse(c.data);
+  // «notas» (texto libre de la investigación) y «dominio» (se deriva de sitio_web) no son parte del esquema del candidato:
+  // se apartan antes de validar en vez de bloquear el registro. Las notas se agregan al prospecto al registrarlo.
+  const { notas: notasExtra = "", dominio: _dominio, ...cand } = JSON.parse(c.data);
   const errs = validate(SCHEMA.$defs.leadCandidate, cand, "candidato");
   const cal = cand.calificacion;
   if (!cal) errs.push("candidato.calificacion: obligatorio para registrar (calificar primero)");
@@ -213,7 +231,7 @@ export async function candidateChecks(env, c, leads, supp) {
   }
   const dup = findDuplicates(cand, leads);
   const hits = suppressedHits(cand, supp);
-  return { cand, errs, dup, hits, ok: !!cal && !errs.length && !dup.exact.length && !hits.length };
+  return { cand, notasExtra: String(notasExtra || ""), errs, dup, hits, ok: !!cal && !errs.length && !dup.exact.length && !hits.length };
 }
 
 // ------------------------------------------------------------------ alta manual e importación CSV → candidatos "por investigar"
@@ -286,7 +304,7 @@ export async function registerCandidate(env, cid, actor, sucursalDe = null) {
   if (!c) throw new CRMError("Candidato no encontrado.", 404);
   if (c.estado !== "revision") throw new CRMError(`El candidato ya está ${c.estado}.`);
   const leads = await all(env, "SELECT * FROM leads"), supp = await all(env, "SELECT tipo, valor FROM suppression");
-  const { cand, errs, dup, hits } = await candidateChecks(env, c, leads, supp);
+  const { cand, notasExtra, errs, dup, hits } = await candidateChecks(env, c, leads, supp);
   if (errs.length) throw new CRMError("Candidato incompleto o incoherente:\n - " + errs.join("\n - "));
   if (hits.length) throw new CRMError("En lista de exclusión: no se registra (policies/opt-out.md).");
   if (dup.exact.length) throw new CRMError(`Duplicado de ${dup.exact.map((x) => x[0]).join(", ")}: no se crea otro lead.`);
@@ -305,7 +323,7 @@ export async function registerCandidate(env, cid, actor, sucursalDe = null) {
     dominio: !dom || isGeneric(dom) ? "" : dom, zona_horaria: cand.zona_horaria || tzFor(cand.estado_mx), evidencias: `data/research/${leadId}.md`,
     estado_pipeline: cal.clasificacion === "descartado" ? "descartado" : "calificado", aprobacion_estado: "no_aplica", num_seguimientos: "0",
     consentimiento_whatsapp: "no", opt_out: "false",
-    notas: [nota, cand.campos_no_encontrados?.length ? "no encontrados: " + cand.campos_no_encontrados.join(", ") : ""].filter(Boolean).join("; ") });
+    notas: [nota, cand.campos_no_encontrados?.length ? "no encontrados: " + cand.campos_no_encontrados.join(", ") : "", notasExtra.slice(0, 1500)].filter(Boolean).join("; ") });
   const e2 = validateRow("lead", row);
   if (e2.length) throw new CRMError("Registro inválido: " + e2.join("; "));
   const dossier = (c.dossier || "").replace(/^\| lead_id \|.*$/m, `| lead_id | ${leadId} |`);
@@ -324,6 +342,45 @@ export async function registerCandidate(env, cid, actor, sucursalDe = null) {
   if (c.request_id) stmts.push(q(env, "UPDATE research_requests SET en_revision=MAX(en_revision-1,0), actualizado_en=? WHERE id=?", ts, c.request_id));
   await tx(env, stmts);
   return { registrado: leadId, clasificacion: cal.clasificacion, puntaje: cal.puntaje_total };
+}
+
+export const MERGE_FIELDS = ["direccion", "sitio_web", "telefono_publico", "telefono_e164", "whatsapp_publico", "email_publico", "instagram_url", "facebook_url",
+  "google_maps_url", "google_place_id", "decisor_nombre", "decisor_cargo", "decisor_fuente_url", "num_resenas", "calificacion_google", "subnicho"];
+const evKey = (e) => `${e.senal}\u0000${e.url || ""}`;
+// Qué trae de nuevo un candidato respecto al prospecto existente (campos vacíos que llenaría y evidencias que no estaban).
+export function mergeDiff(cand, L, leadEv) {
+  const campos = MERGE_FIELDS.filter((f) => f in L && !String(L[f] || "").trim() && String(cand[f] ?? "").trim()).map((f) => [f, toCell(cand[f])]);
+  const have = new Set((leadEv?.evidencias || []).map(evKey));
+  const evidencias = (cand.evidencias || []).filter((e) => !have.has(evKey(e)));
+  return { campos, evidencias };
+}
+export async function mergeCandidate(env, cid, leadId, actor) {
+  const c = await first(env, "SELECT * FROM candidates WHERE id=?", cid);
+  if (!c) throw new CRMError("Candidato no encontrado.", 404);
+  if (c.estado !== "revision") throw new CRMError(`El candidato ya está ${c.estado}.`);
+  const L = await getLead(env, leadId);
+  await assertNotBlocked(env, L, "fusionar datos");
+  const leads = await all(env, "SELECT * FROM leads"), supp = await all(env, "SELECT tipo, valor FROM suppression");
+  const { cand, dup } = await candidateChecks(env, c, leads, supp);
+  if (![...dup.exact, ...dup.possible].some(([id]) => id === leadId)) throw new CRMError(`Este candidato no coincide con ${leadId}; no se fusiona.`);
+  const evDoc = await first(env, "SELECT content FROM documents WHERE path=? ORDER BY version DESC LIMIT 1", `data/research/${leadId}.evidence.json`);
+  const leadEv = evDoc ? JSON.parse(evDoc.content) : { lead_id: leadId, evidencias: [] };
+  const { campos, evidencias } = mergeDiff(cand, L, leadEv);
+  const fills = Object.fromEntries(campos);
+  // Los datos de contacto nuevos no pueden ser de otro prospecto ni estar en la lista de exclusión.
+  if (suppressedHits({ ...L, ...fills }, supp).length) throw new CRMError("Un dato del candidato está en la lista de exclusión: no se fusiona. Descártalo.");
+  const ajenos = findDuplicates(fills, leads, leadId).exact;
+  if (ajenos.length) throw new CRMError(`Un dato del candidato pertenece a otro prospecto (${ajenos.map((d) => d[0]).join(", ")}): revísalo antes de fusionar.`);
+  const fuentes = String(L.otras_fuentes || "").split(";").filter(Boolean);
+  if (cand.fuente_url && cand.fuente_url !== L.fuente_url && !fuentes.includes(cand.fuente_url)) fills.otras_fuentes = [...fuentes, cand.fuente_url].join(";");
+  const resumen = `Fusionado desde el candidato ${cid}: ${campos.length ? campos.map(([f]) => f).join(", ") : "sin datos nuevos"}${evidencias.length ? ` + ${evidencias.length} evidencia(s)` : ""}. Fuente: ${cand.fuente_url || "—"} (${cand.fecha_fuente || "—"})`;
+  if (Object.keys(fills).length) await updateLead(env, leadId, fills, actor, resumen);
+  if (evidencias.length) {
+    const nuevo = { ...leadEv, evidencias: [...(leadEv.evidencias || []), ...evidencias], actualizado: nowIso(), fusion: [...(leadEv.fusion || []), cid] };
+    await tx(env, [await docStmt(env, `data/research/${leadId}.evidence.json`, "evidencia", leadId, JSON.stringify(nuevo, null, 2), actor), auditStmt(env, "documento.actualizado", actor, leadId, { fusion: cid })]);
+  }
+  await rejectCandidate(env, cid, `Fusionado con ${leadId}`, actor);
+  return { fusionado: leadId, campos: campos.map(([f]) => f), evidencias_nuevas: evidencias.length };
 }
 
 export async function rejectCandidate(env, cid, motivo, actor) {

@@ -646,6 +646,7 @@ async function leadDetail(v, id) {
       canSendDiagnosis(L, d) ? h("button", { class: "btn", onclick: () => sendDiagnosis(L, d, reload) }, "Enviar diagnóstico") : null,
       d.diagnostico ? h("a", { class: "btn", href: d.diagnostico.url, target: "_blank", rel: "noopener", title: "Abre el diagnóstico en otra pestaña; ahí está el botón «Descargar PDF»" }, "Diagnóstico (PDF)") : null,
       transitionSelect(L, d.transiciones, reload),
+      jumpsFor(L).map((k) => h("button", { class: "btn", onclick: async () => { const pp = await api("/api/pipeline"); jumpTo(L, k, pp.transiciones, reload); } }, JUMP[k][0])),
       h("details", { class: "menu" }, h("summary", { class: "btn" }, "Más acciones"),
         h("div", { class: "menu-list" },
           L.estado_pipeline === "pendiente_aprobacion" ? [h("button", { class: "menu-item", onclick: () => approveLead(L, reload) }, "Aprobar para uso humano"), h("button", { class: "menu-item", onclick: () => requestChanges(L, reload) }, "Pedir cambios")] : null,
@@ -665,6 +666,15 @@ async function leadDetail(v, id) {
   drawTab();
 }
 
+// Pasar a «Respondió» a quienes ya contestaron (respuesta registrada). Desde hoy el CRM lo hace solo al registrar la respuesta.
+async function toReplied(items, reload) {
+  const ok = await modal({ title: items.length === 1 ? `Pasar a Respondió: ${items[0].nombre_negocio}` : `Pasar ${items.length} prospectos a Respondió`,
+    text: `${items.map((x) => x.nombre_negocio).join(", ")}. Quedan en «Respondió» con la próxima acción «Responder su mensaje» para el siguiente día hábil.`, confirm: "Pasar a Respondió" });
+  if (!ok) return; let n = 0;
+  for (const x of items) { try { await api(`/api/leads/${x.lead_id}/transition`, { to: "en_conversacion", proxima_accion: "Responder su mensaje", proximo_seguimiento: addBizDays(todayStr(), 1), nota: "Ya había contestado: pasa a Respondió" }); n++; }
+    catch (e) { toast(`${x.nombre_negocio}: ${humanize(e.message)}`, "bad"); } }
+  toast(`${n} pasado${n === 1 ? "" : "s"} a Respondió.`, "ok"); reload();
+}
 // Diagnóstico en PDF: estado (listo → enviado → contestó) y la acción que toca, grande y arriba en la ficha.
 function diagState(L, d) {
   const ints = d.interacciones || [];
@@ -763,6 +773,44 @@ function whyNot(L, phase) {
   if (phase === "Cierre") return "Para Cierre primero tiene que mostrar interés o tener una reunión.";
   return "Ese movimiento no está permitido desde su etapa actual.";
 }
+// Avance por botón a una fase (Oportunidad, Cierre, Ganado): recorre las etapas intermedias válidas del esquema, sin saltarse reglas.
+const FLOW = ["calificado", "mensaje_borrador", "pendiente_aprobacion", "aprobado", "contactado", "en_conversacion", "interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"];
+const JUMP = { oportunidad: ["Pasar a Oportunidad", ["interesado"]], cierre: ["Pasar a Cierre", ["propuesta_enviada"]], ganado: ["Marcar como ganado", ["ganado"]] };
+function flowPath(from, targets, transitions) {
+  const rank = (s) => (s === "pausado" ? FLOW.indexOf("contactado") : FLOW.indexOf(s));
+  const prev = { [from]: null }; const queue = [from];
+  while (queue.length) { const s = queue.shift(); if (targets.includes(s) && s !== from) { const path = []; for (let x = s; x !== from; x = prev[x]) path.unshift(x); return path; }
+    for (const t2 of transitions[s] || []) if (!(t2 in prev) && FLOW.includes(t2) && rank(t2) > rank(s)) { prev[t2] = s; queue.push(t2); } }
+  return null;
+}
+const jumpsFor = (L) => { const s = L.estado_pipeline;
+  if (["contactado", "en_conversacion", "pausado"].includes(s)) return ["oportunidad", "cierre", "ganado"];
+  if (["interesado", "reunion_agendada", "demo_realizada"].includes(s)) return ["cierre", "ganado"];
+  if (["propuesta_enviada", "negociacion"].includes(s)) return ["ganado"];
+  return []; };
+async function jumpTo(L, key, transitions, reload) {
+  const [label, targets] = JUMP[key]; const path = flowPath(L.estado_pipeline, targets, transitions);
+  if (!path) return toast(["contactado", "en_conversacion", "pausado", "interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion"].includes(L.estado_pipeline)
+    ? "Desde su etapa actual no hay un camino válido a esa fase." : "Primero hay que enviarle el mensaje y que conteste.", "bad");
+  const final = path[path.length - 1]; const needsProp = path.some((s) => ["propuesta_enviada", "negociacion"].includes(s));
+  const fields = [];
+  if (final !== "ganado") fields.push({ name: "proxima_accion", label: "Próxima acción concreta", required: true, placeholder: key === "oportunidad" ? "Ej. Agendar llamada de 15 minutos" : "Ej. Dar seguimiento a la propuesta" },
+    { name: "fecha", label: "Fecha de la próxima acción (día hábil)", type: "date", required: true, value: addBizDays(todayStr(), 2) });
+  if (needsProp) fields.push({ name: "fecha_propuesta", label: "Fecha en que se envió la propuesta", type: "date", required: true, value: L.fecha_propuesta || todayStr() },
+    { name: "monto_implementacion", label: "Implementación (MXN, opcional)", ...MONEY, value: L.monto_implementacion || "" }, { name: "monto_mensual", label: "Mensualidad (MXN, opcional)", ...MONEY, value: L.monto_mensual || "" });
+  if (final === "ganado") fields.push({ name: "nota", label: "Nota (opcional)", type: "textarea" });
+  const r = await modal({ title: `${label}: ${L.nombre_negocio}`, text: `Se registrarán estos pasos: ${[L.estado_pipeline, ...path].map((s) => STATE_LABEL[s]).join(" → ")}.`
+    + (key === "oportunidad" ? " Úsalo cuando el prospecto ya contestó con interés." : ""), fields, confirm: label });
+  if (!r) return;
+  const fecha = r.fecha || addBizDays(todayStr(), 2), accion = r.proxima_accion || "Cerrar la venta";
+  const extra = Object.fromEntries(["fecha_propuesta", "monto_implementacion", "monto_mensual"].filter((k) => r[k]).map((k) => [k, r[k]]));
+  for (const to of path) {
+    try { await api(`/api/leads/${L.lead_id}/transition`, { to, proxima_accion: accion, proximo_seguimiento: fecha, nota: r.nota || `${label} (por botón)`, ...(["propuesta_enviada", "negociacion", "ganado"].includes(to) ? extra : {}) }); }
+    catch (e) { toast(`Se quedó en «${STATE_LABEL[L.estado_pipeline]}»: ${humanize(e.message)}`, "bad"); return reload(); }
+    L = { ...L, estado_pipeline: to };
+  }
+  toast(`${L.nombre_negocio} ahora está en «${STATE_LABEL[final]}».`, "ok"); reload();
+}
 async function moveTo(L, to, reload) {
   if (to === "aprobado") { location.hash = `#/mensajes/${L.lead_id}`; return; }
   if (to === "contactado") return markSent(L, reload);
@@ -778,18 +826,20 @@ views.pipeline = async (v) => {
     const venc = L.proximo_seguimiento && L.proximo_seguimiento < todayStr();
     const trans = p.transiciones[L.estado_pipeline] || [];
     const fwd = (FORWARD[L.estado_pipeline] || []).filter((t) => trans.includes(t) || t === "aprobado");
-    const accion = String(L.accion_texto || "").replace(/\s*\(FU\d\)/g, "");
+    const accion = plainAction(L.accion_texto).replace(/\s*\(FU\d\)/g, "");
     const el = h("article", { class: `kcard ${venc ? "late" : ""}`, draggable: L.opt_out === "true" ? null : "true",
       ondragstart: (e) => { e.dataTransfer.setData("text/plain", L.lead_id); el.classList.add("dragging"); }, ondragend: () => el.classList.remove("dragging") },
       h("a", { class: "t", href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio),
       h("div", { class: "meta" }, badgeClass(L.clasificacion), h("span", {}, `${L.puntaje_total} pts`), L.canal_preferido ? h("span", {}, CANAL[L.canal_preferido] || L.canal_preferido) : null, valueOf(L) ? h("span", { class: "k-val" }, valueOf(L)) : null),
       h("div", { class: "k-state" }, stateEl(L.estado_pipeline)),
-      L.proximo_seguimiento ? h("div", { class: "k-next" }, h("span", { class: venc ? "bad-text" : "" }, venc ? dueText(L.proximo_seguimiento) : `Próximo: ${relDate(L.proximo_seguimiento)}`), accion ? h("span", { class: "faint" }, ` · ${accion}`) : null) : null,
-      h("div", { class: "faint k-last" }, L.ultimo_contacto ? `Último contacto ${relDate(L.ultimo_contacto)}` : "Sin contacto todavía"),
+      L.proximo_seguimiento ? h("div", { class: "k-next" }, h("span", { class: venc ? "bad-text" : "" }, `Programado: ${venc ? dueText(L.proximo_seguimiento) : relDate(L.proximo_seguimiento)}`), accion ? h("span", { class: "faint" }, ` · ${accion}`) : null) : null,
+      h("div", { class: "faint k-last" }, L.ultimo_contacto ? `Último contacto real: ${relDate(L.ultimo_contacto)}` : "Sin contacto todavía"),
       L.estado_pipeline === "calificado" ? h("div", { class: "faint k-last" }, L.clasificacion === "C" ? "Clase C: no lleva mensaje." : `Pide en Claude Code: «prepara el mensaje de ${L.lead_id}».`) : null,
       L.opt_out === "true" ? null : h("div", { class: "k-acts" }, fwd.map((t, i) => h("button", { class: `btn sm ${i === 0 ? "primary" : ""}`, onclick: () => moveTo(L, t, reload) }, `${FORWARD_LABEL[t] || STATE_LABEL[t]} →`)),
-        trans.filter((t) => !fwd.includes(t) && t !== "aprobado").length ? h("details", { class: "menu k-more" }, h("summary", { class: "btn sm ghost" }, "Más"),
-          h("div", { class: "menu-list" }, trans.filter((t) => !fwd.includes(t) && t !== "aprobado").map((t) => h("button", { class: `menu-item ${["perdido", "descartado"].includes(t) ? "danger" : ""}`, onclick: () => moveTo(L, t, reload) }, STATE_LABEL[t])))) : null));
+        trans.filter((t) => !fwd.includes(t) && t !== "aprobado").length || jumpsFor(L).length ? h("details", { class: "menu k-more" }, h("summary", { class: "btn sm ghost" }, "Más"),
+          h("div", { class: "menu-list" }, jumpsFor(L).map((k) => h("button", { class: "menu-item", onclick: () => jumpTo(L, k, p.transiciones, reload) }, JUMP[k][0])),
+            jumpsFor(L).length ? h("div", { class: "menu-sep" }) : null,
+            trans.filter((t) => !fwd.includes(t) && t !== "aprobado").map((t) => h("button", { class: `menu-item ${["perdido", "descartado"].includes(t) ? "danger" : ""}`, onclick: () => moveTo(L, t, reload) }, STATE_LABEL[t])))) : null));
     return el;
   };
   const filtered = () => p.leads.filter((L) => (!F.q || norm(L.nombre_negocio).includes(norm(F.q))) && (!F.clase || L.clasificacion === F.clase) && (!F.canal || L.canal_preferido === F.canal))
@@ -801,7 +851,9 @@ views.pipeline = async (v) => {
     const L = p.leads.find((x) => x.lead_id === e.dataTransfer.getData("text/plain")); if (!L || states.includes(L.estado_pipeline)) return;
     const opts = (p.transiciones[L.estado_pipeline] || []).filter((t) => states.includes(t));
     if (L.estado_pipeline === "pendiente_aprobacion" && states.includes("aprobado")) return moveTo(L, "aprobado", reload);
-    if (!opts.length) return toast(whyNot(L, name), "bad");
+    if (!opts.length) { const key = { Oportunidad: "oportunidad", Cierre: "cierre" }[name];
+      if (key && jumpsFor(L).includes(key)) return jumpTo(L, key, p.transiciones, reload);
+      return toast(whyNot(L, name), "bad"); }
     if (opts.length === 1) return moveTo(L, opts[0], reload);
     modal({ title: `Mover a ${name}`, text: `${L.nombre_negocio}: ¿a qué etapa?`, fields: [{ name: "to", label: "Etapa", type: "select", options: opts.map((t) => ({ value: t, label: STATE_LABEL[t] })) }], confirm: "Mover" })
       .then((r) => r && moveTo(L, r.to, reload));
@@ -827,7 +879,7 @@ views.pipeline = async (v) => {
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Pipeline"), h("p", {}, "Avanza cada prospecto con su botón o arrastra la tarjeta a otra fase. Si un movimiento no se puede, el CRM te dice por qué.")),
       h("a", { class: "btn", href: "#/prospectos" }, "Ver como lista")),
     h("div", { class: "pstats" }, stat("en flujo activo", p.leads.filter((L) => inFlow.has(L.estado_pipeline)).length), stat("en oportunidad o cierre", p.leads.filter((L) => DEAL_STATES.has(L.estado_pipeline)).length),
-      stat("ganados", ganados), stat("implementación propuesta", propuesto ? money(propuesto) : "—")),
+      stat("ganados (en implementación)", ganados), stat("valor de propuestas", propuesto ? money(propuesto) : "Sin propuestas todavía")),
     h("div", { class: "rv-filters" }, h("input", { class: "input sm", type: "search", placeholder: "Buscar negocio…", "aria-label": "Buscar negocio", oninput: (e) => { F.q = e.target.value; draw(); } }),
       sel("clase", "Clase", [["", "Todas las clases"], ["A", "Clase A"], ["B", "Clase B"], ["C", "Clase C"]]),
       sel("canal", "Canal", [["", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["telefono", "Llamada"], ["instagram_dm", "Instagram DM"]]),
@@ -866,18 +918,30 @@ function candidateCard(c, names, reload) {
   const possible = (c.posibles_duplicados || []).filter(([, same]) => !same);
   const blocks = [];
   if (c.suprimido.length) blocks.push(h("div", { class: "notice bad" }, "Pidió no recibir mensajes (está en la lista de exclusión): no se puede registrar."));
-  if (c.duplicados.length) blocks.push(h("div", { class: "notice bad dup" }, h("strong", {}, "Ya existe en el CRM. "),
-    c.duplicados.map(([id, keys]) => h("div", {}, h("a", { href: `#/prospectos/${id}` }, names[id] || id), ` — tiene ${keys.map(([k]) => DUPKEY[k] || fieldName(k)).join(" y ")}.`)),
-    h("div", { class: "faint" }, "No se puede registrar dos veces el mismo negocio. Si este candidato trae datos nuevos, pídele a Claude que los agregue al prospecto existente."),
-    h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: () => reject(`Duplicado de ${c.duplicados.map(([id]) => id).join(", ")}`) }, "Es el mismo: descartar"),
-      h("button", { class: "btn sm", onclick: () => copyText(`Agrega al prospecto ${c.duplicados[0][0]} los datos nuevos del candidato ${c.archivo} (${c.nombre_negocio}) y luego descarta el candidato.`, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para juntar datos"))));
-  else if (possible.length) blocks.push(h("div", { class: "notice warn dup" }, h("strong", {}, "Se llama igual que otro prospecto de la misma ciudad. "),
-    possible.map(([id]) => h("div", {}, h("a", { href: `#/prospectos/${id}` }, names[id] || id), " — con otra dirección.")),
-    h("div", { class: "row" }, !errs.length ? possible.map(([id]) => h("button", { class: "btn sm primary", onclick: () => register(id) }, `Es otra sucursal: registrar`)) : null,
-      h("button", { class: "btn sm", onclick: () => reject(`Mismo negocio que ${possible.map(([id]) => id).join(", ")}`) }, "Es el mismo: descartar"))));
+  // Duplicados: de cuál es copia, qué trae de nuevo y qué hacer (fusionar, descartar o, si es otra sucursal, registrar).
+  const news = (id) => c.nuevos?.[id] || { campos: [], evidencias: [] };
+  const hasNews = (id) => news(id).campos.length + news(id).evidencias.length > 0;
+  const diffView = (id) => { const n = news(id);
+    return hasNews(id) ? h("div", { class: "dup-diff" }, h("div", { class: "faint" }, "Trae de nuevo:"), h("ul", {}, n.campos.map(([f, v2]) => h("li", {}, h("strong", {}, `${fieldName(f)}: `), v2)),
+        n.evidencias.map((e) => h("li", {}, h("strong", {}, `${SENAL[e.senal] || "Hallazgo"}: `), e.observacion))))
+      : h("div", { class: "faint dup-diff" }, "No trae datos nuevos: todo lo que tiene ya está en el prospecto."); };
+  const merge = async (id) => { const n = news(id);
+    if (!isWorker()) return copyText(`Fusiona el candidato ${c.archivo} con el prospecto ${id}.`, "Instrucción copiada: pégala en Claude Code.");
+    const ok = await modal({ title: `Fusionar con ${names[id] || id}`, text: `Se agregan al prospecto existente solo los datos que le faltan (${n.campos.length} dato${n.campos.length === 1 ? "" : "s"} y ${n.evidencias.length} hallazgo${n.evidencias.length === 1 ? "" : "s"}). Nada de lo que ya tiene se sobrescribe. El candidato sale de la revisión.`, confirm: "Fusionar" });
+    if (!ok) return; try { const r2 = await api("/api/review/merge", { archivo: c.archivo, lead_id: id }); toast(`Fusionado con ${names[id] || id}: ${r2.resultado.campos.length} dato(s) y ${r2.resultado.evidencias_nuevas} hallazgo(s) nuevos.`, "ok"); reload(); } catch (e) { toast(humanize(e.message), "bad"); } };
+  const dupRow = (id, why) => h("div", { class: "dup-row" }, h("div", {}, "Es copia de ", h("a", { href: `#/prospectos/${id}` }, names[id] || id), why), diffView(id),
+    h("div", { class: "row" }, h("button", { class: `btn sm ${hasNews(id) ? "primary" : ""}`, onclick: () => merge(id) }, hasNews(id) ? "Fusionar (agregar lo nuevo)" : "Fusionar"),
+      h("button", { class: `btn sm ${hasNews(id) ? "" : "primary"}`, onclick: () => reject(`Duplicado de ${id}`) }, "Es el mismo: descartar")));
+  if (c.duplicados.length) blocks.push(h("div", { class: "notice bad dup" }, h("strong", {}, "Ya existe en el CRM."),
+    c.duplicados.map(([id, keys]) => dupRow(id, ` — tiene ${keys.map(([k]) => DUPKEY[k] || fieldName(k)).join(" y ")}.`)),
+    h("div", { class: "faint" }, "Registrarlo como prospecto nuevo no se puede: comparte teléfono, correo o sitio con uno que ya existe, y el CRM no permite dos veces el mismo negocio. Fusiónalo o descártalo.")));
+  else if (possible.length) blocks.push(h("div", { class: "notice warn dup" }, h("strong", {}, "Se llama igual que otro prospecto de la misma ciudad, con otra dirección."),
+    possible.map(([id]) => h("div", { class: "dup-row" }, h("div", {}, "Parecido a ", h("a", { href: `#/prospectos/${id}` }, names[id] || id)), diffView(id),
+      h("div", { class: "row" }, !errs.length ? h("button", { class: "btn sm primary", onclick: () => register(id) }, "Es otra sucursal: registrar") : null,
+        h("button", { class: "btn sm", onclick: () => merge(id) }, "Es el mismo: fusionar"), h("button", { class: "btn sm ghost", onclick: () => reject(`Mismo negocio que ${id}`) }, "Descartar"))))));
   if (!c.calificado) blocks.push(h("div", { class: "notice warn" }, h("strong", {}, "Falta investigarlo: "), "aún no tiene evidencia ni calificación.",
     h("div", { class: "row" }, h("button", { class: "btn sm", onclick: () => copyText(`Investiga y califica el candidato ${c.archivo} (${c.nombre_negocio}, ${c.ciudad || ""}).`, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para Claude"))));
-  else if (errs.length) blocks.push(h("div", { class: "notice warn" }, h("strong", {}, "Qué falta para registrarlo"),
+  else if (errs.length && !c.duplicados.length) blocks.push(h("div", { class: "notice warn" }, h("strong", {}, "Qué falta para registrarlo"),
     h("ul", { class: "fix-list" }, errs.map(([what, fix]) => h("li", {}, what, h("span", { class: "faint" }, ` → ${fix}.`)))),
     h("div", { class: "row" }, h("button", { class: "btn sm", onclick: () => copyText(prompt, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para Claude"))));
   const canRegister = c.listo_para_registrar && !possible.length;
@@ -904,12 +968,17 @@ views.investigacion = async (v) => {
   const groups = { todos: ["Todos", review], listos: ["Listos para registrar", ready], ajuste: ["Necesitan ajuste", review.filter((c) => !c.listo_para_registrar && !c.duplicados.length)], dup: ["Duplicados", dups] };
   const draw = () => { seg.replaceChildren(...Object.entries(groups).map(([k, [l, items]]) => h("button", { class: filtro === k ? "active" : "", onclick: () => { filtro = k; draw(); } }, `${l} (${items.length})`)));
     const items = groups[filtro][1];
-    const bulk = filtro === "dup" && dups.length ? h("div", { class: "notice warn" }, `Estos ${dups.length} ya están registrados en el CRM con el mismo teléfono, correo o sitio. Lo normal es descartarlos.`,
-      h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: async () => {
-        const ok = await modal({ title: `Descartar ${dups.length} duplicados`, text: "Se quitan de la revisión con el motivo «ya registrado como …». Los prospectos registrados no cambian.", confirm: "Descartar duplicados" });
-        if (!ok) return; let n = 0;
-        for (const c of dups) { try { await api("/api/review/reject", { archivo: c.archivo, motivo: `Duplicado: ya registrado como ${c.duplicados.map(([id]) => id).join(", ")}` }); n++; } catch (e) { toast(`${c.nombre_negocio}: ${e.message}`, "bad"); } }
-        toast(`${n} duplicado${n === 1 ? "" : "s"} descartado${n === 1 ? "" : "s"}.`, "ok"); reload(); } }, `Descartar los ${dups.length} duplicados`))) : null;
+    const withNews = dups.filter((c) => c.duplicados.some(([id]) => (c.nuevos?.[id]?.campos.length || 0) + (c.nuevos?.[id]?.evidencias.length || 0)));
+    const bulkRun = async (title, text, jobs) => { const ok = await modal({ title, text, confirm: title }); if (!ok) return; let n = 0;
+      for (const [c, fn] of jobs) { try { await fn(c); n++; } catch (e) { toast(`${c.nombre_negocio}: ${humanize(e.message)}`, "bad"); } }
+      toast(`${n} de ${jobs.length} resueltos.`, "ok"); reload(); };
+    const doMerge = (c) => api("/api/review/merge", { archivo: c.archivo, lead_id: c.duplicados.find(([id]) => (c.nuevos?.[id]?.campos.length || 0) + (c.nuevos?.[id]?.evidencias.length || 0))[0] });
+    const doReject = (c) => api("/api/review/reject", { archivo: c.archivo, motivo: `Duplicado: ya registrado como ${c.duplicados.map(([id]) => id).join(", ")}` });
+    const bulk = filtro === "dup" && dups.length ? h("div", { class: "notice warn" }, `${dups.length === 1 ? "Este candidato ya está registrado" : `Estos ${dups.length} candidatos ya están registrados`} en el CRM con el mismo teléfono, correo o sitio. ${withNews.length ? `${withNews.length === 1 ? "1 trae" : `${withNews.length} traen`} datos nuevos que vale la pena fusionar.` : "Ninguno trae datos nuevos."}`,
+      h("div", { class: "row" },
+        isWorker() && withNews.length ? h("button", { class: "btn sm primary", onclick: () => bulkRun(`Resolver los ${dups.length}`, `Se fusionan ${withNews.length} (solo se agregan los datos que le faltan al prospecto, nada se sobrescribe) y se descartan los otros ${dups.length - withNews.length}.`,
+          dups.map((c) => [c, withNews.includes(c) ? doMerge : doReject])) }, `Fusionar ${withNews.length} y descartar ${dups.length - withNews.length}`) : null,
+        h("button", { class: `btn sm ${isWorker() && withNews.length ? "" : "primary"}`, onclick: () => bulkRun(`Descartar ${dups.length} duplicados`, `Se quitan ${dups.length} candidatos de la revisión con el motivo «ya registrado como …». Los prospectos registrados no cambian.`, dups.map((c) => [c, doReject])) }, dups.length === 1 ? "Descartar el duplicado" : `Descartar los ${dups.length} duplicados`))) : null;
     list.replaceChildren(...[bulk, ...(items.length ? items.map((c) => candidateCard(c, names, reload)) : [h("div", { class: "empty" }, "Nada en este grupo.")])].filter(Boolean)); };
   draw();
   // Evidencia por prospecto: corta, con buscador; solo prospectos con hallazgos.
@@ -1134,15 +1203,18 @@ const prettyDate = (ymd) => { const d = new Date(`${ymd}T12:00:00Z`); return `${
 const dayDiff = (ymd) => Math.round((Date.parse(`${ymd}T12:00:00Z`) - Date.parse(`${todayStr()}T12:00:00Z`)) / 864e5);
 const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 // El servidor agrega « · AAAA-MM-DD» al texto de la próxima acción; aquí se quita para no mostrar (ni guardar) la fecha dos veces.
-const plainAction = (s) => String(s || "").replace(/(\s·\s\d{4}-\d{2}-\d{2})+$/, "");
+const plainAction = (s) => String(s || "").replace(/\s*·\s*\d{4}-\d{2}-\d{2}/g, "").trim();
 // Fecha en palabras: «hoy», «mañana», «hace 3 días», «el viernes».
+// El día de la semana siempre va con su número para que no se confunda con otra semana («el martes 1», «hace 13 días, jue 13»).
+const shortDay = (ymd) => { const d = new Date(`${ymd}T12:00:00Z`); return `${DIAS[d.getUTCDay()].slice(0, 3)} ${d.getUTCDate()}${d.getUTCMonth() !== new Date(`${todayStr()}T12:00:00Z`).getUTCMonth() ? ` ${MESES[d.getUTCMonth()].slice(0, 3)}` : ""}`; };
 function relDate(ymd) {
   if (!ymd) return "sin fecha";
-  const n = dayDiff(ymd.slice(0, 10));
+  const day = ymd.slice(0, 10); const n = dayDiff(day);
   if (n === 0) return "hoy"; if (n === 1) return "mañana"; if (n === -1) return "ayer";
-  if (n < 0) return `hace ${-n} días`;
-  if (n < 7) return `el ${DIAS[new Date(`${ymd.slice(0, 10)}T12:00:00Z`).getUTCDay()]}`;
-  return prettyDate(ymd.slice(0, 10));
+  if (n < 0) return `hace ${-n} días (${shortDay(day)})`;
+  const d = new Date(`${day}T12:00:00Z`);
+  if (n < 7) return `el ${DIAS[d.getUTCDay()]} ${d.getUTCDate()}`;
+  return prettyDate(day);
 }
 const dueText = (ymd) => { const n = dayDiff(ymd); return n < 0 ? `venció ${relDate(ymd)}` : n === 0 ? "vence hoy" : `vence ${relDate(ymd)}`; };
 const problemOf = (L) => (L.senales_oportunidad || "").split(";").filter(Boolean).slice(0, 2).map((x) => SENAL[x] || x).join(" · ");
@@ -1189,7 +1261,8 @@ views.hoy = async (v) => {
     H.primer_ganado && ["primer_ganado", "¡Primer cliente ganado!", `${H.primer_ganado.negocio} es tu primer cliente. Felicidades.`, H.primer_ganado.lead_id],
     done && [`meta-${t.hoy}`, "Meta del día cumplida", `${goal.hoy} de ${goal.meta} prospectos calificados hoy.`, null],
   ].filter((x) => x && !seen.has(x[0]));
-  const partyEl = party.length ? h("div", { class: "party-list" }, party.map(([k, title, text, id]) => { const el = h("div", { class: "card party", role: "status" },
+  const partyEl = party.length ? h("div", { class: "party-list" }, party.map(([k, title, text, id]) => { const el = h("div", { class: `card party${id ? " clickable" : ""}`, role: "status",
+      onclick: (e) => { if (id && !e.target.closest("button,a")) location.hash = `#/prospectos/${id}`; } },
       h("div", { class: "party-icon", "aria-hidden": "true" }, "★"), h("div", { class: "party-body" }, h("strong", {}, title), h("div", { class: "muted" }, text)),
       h("div", { class: "row" }, id ? h("a", { class: "btn sm", href: `#/prospectos/${id}` }, "Ver prospecto") : null, h("button", { class: "btn sm ghost", onclick: () => { markSeen(k); el.remove(); } }, "Cerrar")));
     return el; })) : null;
@@ -1224,6 +1297,10 @@ views.hoy = async (v) => {
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Hoy"), h("p", {}, `${prettyDate(t.hoy)} · `, vencidos.length ? h("span", { class: "bad-text" }, `${vencidos.length} vencido${vencidos.length === 1 ? "" : "s"}`) : "nada vencido")),
       h("button", { class: "btn hide-sm", onclick: () => openSearch() }, icon("search"), "Buscar prospecto")),
     partyEl, mission, startEl, wk,
+    (t.sin_pasar || []).length ? h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("span", { class: "q-dot ok" }), h("h2", {}, "Contestaron, pero siguen en Primer contacto"), h("span", { class: "q-count" }, t.sin_pasar.length),
+        h("button", { class: "btn sm primary q-more", onclick: () => toReplied(t.sin_pasar, reload) }, `Pasar los ${t.sin_pasar.length} a Respondió`)),
+      h("p", { class: "faint" }, "Registraste su respuesta, pero no cambiaron de etapa; por eso no se ven en el embudo. Pásalos a Respondió para darles seguimiento como conversación."),
+      h("div", { class: "card flat q-list" }, t.sin_pasar.map((x) => row(x, `${CANAL[x.canal_preferido] || ""} · ${STATE_LABEL[x.estado_pipeline] || x.estado_pipeline}`, [B("Pasar a Respondió", () => toReplied([x], reload), "primary"), B("Abrir", open(x.lead_id))])))) : null,
     group("Vencidos", "bad", vencidos, (x) => row(x, `${dueText(x.fecha)} · ${whatText(x)}`, fuActs(x))),
     group("Para hoy", "accent", deHoy, (x) => row(x, whatText(x), fuActs(x))),
     group("Aprobados por enviar", "ok", t.por_enviar, (x) => row(x, `Listo para mandar por ${CANAL[x.canal_preferido] || x.canal_preferido || "canal por definir"}`,
@@ -1298,8 +1375,8 @@ const fuLead = (a) => ({ lead_id: a.lead_id, nombre_negocio: a.negocio, estado_p
 
 function fuCard(a, secs, reload) {
   const plan = fuPlan(a.canal); const isFu = a.estado === "contactado"; const step = isFu ? plan[a.enviados] : null;
-  const when = a.vencido ? h("span", { class: "badge bad" }, dueText(a.fecha)) : dayDiff(a.fecha) === 0 ? h("span", { class: "badge info" }, "Hoy") : h("span", { class: "badge neutral" }, relDate(a.fecha));
-  const meta = [badgeClass(a.clasificacion), ` ${a.puntaje_total || 0} pts · ${CANAL[a.canal] || a.canal || "—"}`, a.ultimo_contacto ? ` · último contacto ${relDate(a.ultimo_contacto)}` : " · sin contactos registrados"];
+  const when = a.vencido ? h("span", { class: "badge bad" }, `Programado: ${dueText(a.fecha)}`) : dayDiff(a.fecha) === 0 ? h("span", { class: "badge info" }, "Programado: hoy") : h("span", { class: "badge neutral" }, `Programado: ${relDate(a.fecha)}`);
+  const meta = [badgeClass(a.clasificacion), ` ${a.puntaje_total || 0} pts · ${CANAL[a.canal] || a.canal || "—"}`, a.ultimo_contacto ? ` · último contacto real: ${relDate(a.ultimo_contacto)}` : " · sin contactos registrados"];
   const what = isFu ? (step ? [h("strong", {}, `Toca: ${stepName(a.canal, step)}`), ` (paso ${a.enviados + 1} de ${plan.length})`] : "Ya se mandaron todos los seguimientos y no contestó.")
     : [stateEl(a.estado), ` ${plainAction(a.accion)}`];
   const txt = step ? fuText(secs, a.canal, step) : ""; const panel = h("div", { class: "fu-text" }, txt ? md(txt) : null); panel.hidden = true;
@@ -1405,6 +1482,13 @@ views.dashboard = async (v) => {
   const tile = (label, value, sub, extra, cls = "", href = null) => h(href ? "a" : "div", { class: `card tile ${cls}${href ? " tile-link" : ""}`, href },
     h("div", { class: "tile-label" }, label), h("div", { class: "tile-value" }, value), extra || null, sub ? h("div", { class: "tile-sub" }, sub) : null, href ? h("div", { class: "tile-more" }, "Ver cuáles →") : null);
   const Ls = s.listas || {};
+  // Dónde están hoy los que contestaron (para que «Respondió» no parezca vacío cuando siguen en Primer contacto).
+  const repliedWhere = () => { const st = Object.fromEntries((ls.leads || []).map((L) => [L.lead_id, L.estado_pipeline])); const ids = Ls.respondieron || [];
+    if (!ids.length) return null; const by = {}; ids.forEach((id) => { const s2 = st[id] || "—"; (by[s2] ||= []).push(id); });
+    const stuck = (by.contactado || []).length + (by.pausado || []).length;
+    return h("div", { class: "notice replied-where" }, h("strong", {}, `Dónde están hoy los ${ids.length} que contestaron: `),
+      Object.entries(by).sort((a, b) => b[1].length - a[1].length).map(([s2, xs], i) => [i ? " · " : "", h("a", { href: listHref(`contestaron y están en «${STATE_LABEL[s2] || s2}»`, xs) }, `${xs.length} en ${STATE_LABEL[s2] || s2}`)]),
+      stuck ? h("div", {}, `${stuck} contestaron pero siguen en Primer contacto: `, h("a", { href: "#/hoy" }, "pásalos a Respondió desde Hoy"), ".") : null); };
   // Embudo: cada etapa contra la primera (ancho) y contra la anterior (conversión).
   const fun = (r.embudo || []).filter((e) => e.etapa !== "mensaje_borrador"); const top = Math.max(1, fun[0]?.leads || 0);
   const funnel = h("div", { class: "funnel", role: "list" }, h("div", { class: "f-row f-headrow" }, h("span", { class: "f-label" }, "Etapa"), h("span", {}, ""), h("span", { class: "f-n" }, "Llegaron"), h("span", { class: "f-conv" }, "vs. anterior"), h("span", { class: "f-now" }, "Hoy aquí")),
@@ -1435,7 +1519,8 @@ views.dashboard = async (v) => {
         null, "", Ls.reuniones?.length ? listHref("con reunión", Ls.reuniones) : null)),
     h("div", { class: "grid perf-main" },
       h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Conversión por etapa"), h("span", { class: "faint" }, "«Llegaron» cuenta a todos los que pasaron alguna vez por la etapa; «Hoy aquí», a los que siguen en ella. Haz clic en una etapa para ver quiénes son.")),
-        fun.length && top ? funnel : emptyState("Sin datos de embudo", "El embudo se llena a medida que los prospectos avanzan.")),
+        fun.length && top ? funnel : emptyState("Sin datos de embudo", "El embudo se llena a medida que los prospectos avanzan."),
+        repliedWhere()),
       h("div", { class: "stack" },
         h("div", { class: "card" }, h("h2", {}, "Requiere atención"), h("div", { class: "attn" }, attention.map(([label, n, href, tone]) =>
           h("a", { class: `attn-row ${n ? "" : "zero"}`, href }, h("span", { class: `q-dot ${n ? tone : "muted"}` }), h("span", { class: "attn-label" }, label), h("strong", {}, n || 0))))),
@@ -1586,10 +1671,13 @@ views.prospeccion = async (v) => {
   // Estado real de cada búsqueda.
   const reqState = (r) => {
     const pend = (r.trabajos.pendiente || 0) + (r.trabajos.en_proceso || 0);
+    const usedDenue = (r.fuentes || []).includes("denue"), usedOsm = (r.fuentes || []).includes("osm");
     if (r.estado === "completada") return ["ok", "Terminada"];
-    if (r.estado === "fallida" || /error|fall/i.test(r.mensaje || "")) return ["bad", "Falló"];
-    if (pend && !vivo) return ["bad", "Detenida: el investigador del Mac no está corriendo"];
-    if (!r.encontrados && daysSince(r.creado_en) >= 1) return ["bad", "Sin resultados"];
+    if (r.estado === "fallida" || /error|fall/i.test(r.mensaje || "")) return ["bad", "Falló", humanize(r.mensaje || ""), "Revisa qué falta arriba en «¿Qué fuentes funcionan?» y lanza una búsqueda nueva."];
+    if (pend && !p.investigador) return ["bad", "Detenida", `Tiene ${pend} negocio(s) esperando revisión, pero el investigador del Mac no está conectado (falta WORKER_TOKEN).`, src.osm.fix];
+    if (pend && !vivo) return ["bad", "Detenida", `Tiene ${pend} negocio(s) esperando revisión y el investigador del Mac no está corriendo.`, "Para retomarla, abre la app Terminal y corre: cd ~/Desktop/web-wizards-sales && bin/ww investigator. Continúa sola donde se quedó."];
+    if (!r.encontrados && daysSince(r.creado_en) >= 1) return ["bad", "Sin resultados", usedDenue && !p.denue ? "Se pidió buscar en DENUE, pero DENUE no tiene token, así que no devolvió nada." : usedOsm && !p.investigador ? "OpenStreetMap necesita el investigador del Mac, que no está conectado." : "Las fuentes no encontraron negocios con esos filtros.",
+      usedDenue && !p.denue ? src.denue.fix : "Prueba otra ciudad o nicho, o pídele a Claude en la terminal: «busca 10 dentistas en Puebla»."];
     return ["info", "Buscando"];
   };
   const fuenteTxt = (fs) => (fs || []).map((x) => (x === "denue" ? "DENUE" : x === "osm" ? "OpenStreetMap" : x)).join(" y ") || "sin fuente";
@@ -1597,13 +1685,15 @@ views.prospeccion = async (v) => {
     status, usable.length ? form : null,
     h("h2", { style: "margin-top:24px" }, "Búsquedas"),
     p.solicitudes.length ? h("div", { class: "stack" }, p.solicitudes.map((r) => { const [tone, label] = reqState(r); const pct = Math.min(100, Math.round((100 * (r.calificados || 0)) / Math.max(1, r.cantidad || 1)));
+      const [, , why, fix] = reqState(r);
       return h("div", { class: "card req" },
         h("div", { class: "row", style: "justify-content:space-between" }, h("div", {}, h("strong", {}, `${NICHOS.find((n) => n[0] === r.nicho)?.[1] || r.nicho} en ${r.municipio || r.estado_mx}`), " ", h("span", { class: `badge ${tone}` }, label)),
           h("span", { class: "faint" }, `Iniciada ${relDate(r.creado_en)} por ${r.creado_por}`)),
         h("p", { class: "faint", style: "margin:6px 0" }, `Qué se buscó: hasta ${r.cantidad} calificados, puntaje mínimo ${r.criterios?.puntaje_min ?? "—"}, clases ${(r.criterios?.clases || []).join(", ") || "—"}, en ${fuenteTxt(r.fuentes)}.`),
         h("div", { class: "meter", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Avance" }, h("div", { class: "meter-fill", style: `width:${pct}%` })),
         h("p", { style: "margin:8px 0 0" }, `${r.encontrados || 0} encontrados · ${r.duplicados || 0} ya estaban · ${r.investigados || 0} revisados · ${r.calificados || 0} calificados de ${r.cantidad} · ${r.en_revision || 0} esperando tu revisión`),
-        r.mensaje ? h("p", { class: `${tone === "bad" ? "bad-text" : "faint"}`, style: "margin:6px 0 0;font-size:13px" }, humanize(r.mensaje)) : null); }))
+        why ? h("div", { class: "notice bad", style: "margin-top:8px" }, h("strong", {}, "Por qué: "), why, fix ? h("div", {}, h("strong", {}, "Cómo retomarla: "), fix) : null)
+          : r.mensaje ? h("p", { class: "faint", style: "margin:6px 0 0;font-size:13px" }, humanize(r.mensaje)) : null); }))
       : h("div", { class: "card empty" }, "Todavía no hay búsquedas."));
 };
 

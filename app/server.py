@@ -172,6 +172,8 @@ def api_today():
         "seguimientos": [dict(f, negocio=nombre.get(f["lead_id"], ""), vencido=f["fecha_programada"] < t) for f in fus
                          if f["estado"] not in ("enviado", "cancelado") and f["fecha_programada"] <= t],
         "racha": streak_from(ints, today),
+        "sin_pasar": [s2(L) for L in live if L["estado_pipeline"] in ("contactado", "pausado")
+                      and any(i["lead_id"] == L["lead_id"] and i["direccion"] == "entrante" and i["tipo"] == "respuesta_lead" for i in ints)],
         "semana": week_stats(ints, today),
         "hitos": milestones(ints, leads),
     }

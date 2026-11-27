@@ -163,7 +163,7 @@ async function postRoutes(env, path, b, s, actor) {
     if (op === "contact") return crm.updateContact(env, id, b, actor);
     const commercial = (ch) => {  // campos del pipeline comercial que una persona captura al mover o editar el lead
       for (const [k, n] of [["proxima_accion", 300], ["motivo_perdida", 40], ["fecha_demo", 10], ["fecha_propuesta", 10], ["monto_implementacion", 12], ["monto_mensual", 12]])
-        if (b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== "") ch[k] = str(b[k], n);
+        if (b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== "") ch[k] = k === "proxima_accion" ? crm.cleanAction(str(b[k], n)) : str(b[k], n);
       return ch;
     };
     if (op === "next") {
@@ -212,6 +212,7 @@ async function postRoutes(env, path, b, s, actor) {
   if (path === "/api/candidates") return crm.importCandidates(env, b.rows, actor, b.origen === "csv" ? "csv" : "manual");
   if (path === "/api/review/register") return crm.registerCandidate(env, str(b.archivo, 200), actor, b.sucursal_de ? str(b.sucursal_de, 20) : null);
   if (path === "/api/review/reject") return crm.rejectCandidate(env, str(b.archivo, 200), str(b.motivo, 300), actor);
+  if (path === "/api/review/merge") return crm.mergeCandidate(env, str(b.archivo, 200), str(b.lead_id, 20), actor);
   if (path === "/api/prospecting") return engine.createRequest(env, b, actor);
   m = path.match(/^\/api\/tasks\/(\d+)\/status$/);
   if (m) {

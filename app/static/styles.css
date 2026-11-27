@@ -705,3 +705,7 @@ details.card > summary { cursor: pointer; }
 .week-stat span { font-size: 12px; color: var(--muted); }
 .week-stat .up { color: var(--ok); } .week-stat .down { color: var(--bad); }
 .week-note { margin: 10px 0 0; }
+.dup-row { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; display: grid; gap: 6px; }
+.dup-diff ul { margin: 4px 0 0; padding-left: 18px; }
+.party.clickable { cursor: pointer; }
+.replied-where { margin-top: 14px; font-size: 13px; }

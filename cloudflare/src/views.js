@@ -2,7 +2,7 @@
 import { all, first, docsFor, latestDoc } from "./db.js";
 import { diagPath } from "./diagnostico.js";
 import { FINALS, TRANSITIONS, STATES, HEADERS, SCHEMA, nowIso, todayIso, mxHolidays } from "./rules.js";
-import { candidateChecks, isBlocked } from "./crm.js";
+import { candidateChecks, isBlocked, cleanAction, mergeDiff } from "./crm.js";
 import { OPORTUNIDADES, PLANTILLAS_SEGUIMIENTO } from "./generated/content.js";
 
 const NEXT = { calificado: "Preparar borrador", mensaje_borrador: "Revisión de cumplimiento", pendiente_aprobacion: "Aprobar o pedir cambios",
@@ -13,7 +13,7 @@ export const ACTIVE = new Set(SCHEMA["x-estados-con-seguimiento"]);
 export function nextAction(L) {
   if (FINALS.includes(L.estado_pipeline)) return "—";
   if (L.estado_pipeline === "calificado" && L.clasificacion === "C") return "Sin mensaje (clase C)";
-  const a = L.proxima_accion || NEXT[L.estado_pipeline] || "—";  // la acción concreta capturada por una persona tiene prioridad
+  const a = cleanAction(L.proxima_accion) || NEXT[L.estado_pipeline] || "—";  // la acción concreta capturada por una persona tiene prioridad
   return L.proximo_seguimiento ? `${a} · ${L.proximo_seguimiento}` : a;
 }
 const S = (v) => (v == null ? "" : String(v));
@@ -141,10 +141,14 @@ export async function research(env) {
   const revision = [];
   for (const c of await all(env, "SELECT * FROM candidates WHERE estado='revision' ORDER BY creado_en DESC LIMIT 200")) {
     const { cand, errs, dup, hits, ok } = await candidateChecks(env, c, leads, supp);
+    // Para cada prospecto con el que choca: qué datos nuevos traería este candidato si se fusiona.
+    const byId = Object.fromEntries(leads.map((L) => [L.lead_id, L]));
+    const nuevos = Object.fromEntries([...dup.exact, ...dup.possible].map(([id]) => { const d = mergeDiff(cand, byId[id] || {}, evBy[id]);
+      return [id, { campos: d.campos, evidencias: d.evidencias.map((e) => ({ senal: e.senal, observacion: e.observacion, confianza: e.confianza })) }]; }));
     const cal = cand.calificacion || {};
     revision.push({ archivo: c.id, lote: c.lote, request_id: c.request_id, nombre_negocio: cand.nombre_negocio, nicho: cand.nicho, ciudad: cand.ciudad,
       sitio_web: cand.sitio_web || "", calificado: !!cand.calificacion, clasificacion: cal.clasificacion, puntaje: cal.puntaje_total, errores: errs,
-      suprimido: hits, duplicados: dup.exact, posibles_duplicados: dup.possible, evidencias: cand.evidencias || [], campos_no_encontrados: cand.campos_no_encontrados || [],
+      suprimido: hits, duplicados: dup.exact, posibles_duplicados: dup.possible, nuevos, evidencias: cand.evidencias || [], campos_no_encontrados: cand.campos_no_encontrados || [],
       dossier: c.dossier || null, fuente_ref: c.fuente_ref, listo_para_registrar: ok });
   }
   return { leads: out, revision };
@@ -159,7 +163,7 @@ export async function followups(env) {
   const proximas = leads.filter((L) => L.proximo_seguimiento && !FINALS.includes(L.estado_pipeline))
     .map((L) => ({ lead_id: L.lead_id, negocio: L.nombre_negocio, estado: L.estado_pipeline, fecha: L.proximo_seguimiento, vencido: L.proximo_seguimiento < today, accion: nextAction(L),
       canal: L.canal_preferido, ciudad: L.ciudad, enviados: sent[L.lead_id] || 0, clasificacion: L.clasificacion, puntaje_total: L.puntaje_total,
-      accion_texto: L.proxima_accion || "", ultimo_contacto: last[L.lead_id] || "" }))
+      accion_texto: cleanAction(L.proxima_accion), ultimo_contacto: last[L.lead_id] || "" }))
     .sort((a, b) => a.fecha.localeCompare(b.fecha));
   const fus = (await all(env, "SELECT * FROM followups ORDER BY fecha_programada")).map((f) => ({ ...f, negocio: by[f.lead_id]?.nombre_negocio || "",
     vencido: !["enviado", "cancelado"].includes(f.estado) && f.fecha_programada < today }));
@@ -234,7 +238,7 @@ export async function config(env, POLICIES, APPROVAL_RULES) {
 export async function pipeline(env) {
   return { estados: STATES, transiciones: TRANSITIONS, finales: FINALS, con_seguimiento: [...ACTIVE], motivos_perdida: SCHEMA.$defs.motivoPerdida.enum,
     leads: await (async () => { const last = Object.fromEntries((await all(env, "SELECT lead_id, MAX(fecha_hora) AS m FROM interactions WHERE tipo IN ('mensaje_inicial','seguimiento','llamada','respuesta_lead') GROUP BY lead_id")).map((r) => [r.lead_id, r.m]));
-      return (await all(env, "SELECT * FROM leads")).map((L) => ({ ...leadSummary(L), accion_texto: S(L.proxima_accion), ultimo_contacto: last[L.lead_id] || "" })); })() };
+      return (await all(env, "SELECT * FROM leads")).map((L) => ({ ...leadSummary(L), accion_texto: cleanAction(L.proxima_accion), ultimo_contacto: last[L.lead_id] || "" })); })() };
 }
 
 // "Hoy": lo que una persona debe hacer hoy, para que ningún prospecto activo quede olvidado.
@@ -290,7 +294,7 @@ export function milestones(ints, leads) {
 }
 export function todayView(leads, fus, today, in7, ints = []) {
   const sent = {}; for (const i of ints) if (i.direccion === "saliente" && (i.tipo === "seguimiento" || i.tipo === "llamada") && !isDiagSent(i)) sent[i.lead_id] = (sent[i.lead_id] || 0) + 1;
-  const S2 = (L) => ({ ...leadSummary(L), accion: L.proxima_accion || NEXT[L.estado_pipeline] || "", fecha: L.proximo_seguimiento });
+  const S2 = (L) => ({ ...leadSummary(L), accion: cleanAction(L.proxima_accion) || NEXT[L.estado_pipeline] || "", fecha: L.proximo_seguimiento });
   const live = leads.filter((L) => !FINALS.includes(L.estado_pipeline) && L.opt_out !== "true");
   const byFecha = (a, b) => (a.fecha || "").localeCompare(b.fecha || "");
   const nombre = Object.fromEntries(leads.map((L) => [L.lead_id, L.nombre_negocio]));
@@ -304,6 +308,9 @@ export function todayView(leads, fus, today, in7, ints = []) {
     seguimientos: fus.filter((f) => !["enviado", "cancelado"].includes(f.estado) && f.fecha_programada <= today)
       .map((f) => ({ ...f, negocio: nombre[f.lead_id] || "", vencido: f.fecha_programada < today })),
     racha: streakFrom(ints, today),
+    // Contestaron (respuesta registrada) pero siguen en Primer contacto o en pausa: hay que pasarlos a «Respondió».
+    sin_pasar: (() => { const r = new Set(ints.filter((i) => i.direccion === "entrante" && i.tipo === "respuesta_lead").map((i) => i.lead_id));
+      return live.filter((L) => r.has(L.lead_id) && ["contactado", "pausado"].includes(L.estado_pipeline)).map(S2); })(),
     semana: weekStats(ints, today),
     hitos: milestones(ints, leads),
   };
