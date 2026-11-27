@@ -33,18 +33,21 @@ export async function settingsConfig(env) {
 
 // Una sola definición para todas las cifras (KPIs, embudo y tasa de respuesta):
 // contactado = se registró su primer mensaje o ya está en una etapa posterior al envío;
-// respondió = tiene al menos una interacción entrante (respuesta o baja) o ya está en una etapa posterior a la respuesta.
+// respondió = tiene una respuesta registrada (no cuenta pedir la baja) o ya está en una etapa posterior a la respuesta;
+// pidieron la baja = se cuentan aparte. «Tu semana», la lista de Hoy y el embudo usan esta misma regla.
 const AFTER_SEND = new Set([...ACTIVE, "ganado", "perdido"]);
 const AFTER_REPLY = new Set(["en_conversacion", "interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"]);
 const AFTER_MEETING = new Set(["reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"]);
 export function outcomeSets(leads, ints) {
-  const ent = new Set(ints.filter((i) => i.direccion === "entrante").map((i) => i.lead_id));
+  const ent = new Set(ints.filter((i) => i.direccion === "entrante" && i.tipo === "respuesta_lead").map((i) => i.lead_id));
+  const bajas = new Set([...ints.filter((i) => i.tipo === "opt_out").map((i) => i.lead_id), ...leads.filter((L) => L.opt_out === "true").map((L) => L.lead_id)]);
   const first = new Set(ints.filter((i) => i.tipo === "mensaje_inicial").map((i) => i.lead_id));
   const met = new Set(ints.filter((i) => i.tipo === "reunion").map((i) => i.lead_id));
   const ids = (f) => leads.filter(f).map((L) => L.lead_id);
   return { contactados: ids((L) => L.fecha_primer_contacto || first.has(L.lead_id) || AFTER_SEND.has(L.estado_pipeline)),
     respondieron: ids((L) => ent.has(L.lead_id) || AFTER_REPLY.has(L.estado_pipeline)),
-    reuniones: ids((L) => met.has(L.lead_id) || AFTER_MEETING.has(L.estado_pipeline)), ganados: ids((L) => L.estado_pipeline === "ganado") };
+    reuniones: ids((L) => met.has(L.lead_id) || AFTER_MEETING.has(L.estado_pipeline)), ganados: ids((L) => L.estado_pipeline === "ganado"),
+    bajas: ids((L) => bajas.has(L.lead_id)) };
 }
 export async function summary(env) {
   const leads = await all(env, "SELECT * FROM leads");
@@ -181,7 +184,7 @@ export async function reports(env) {
   const order = ["calificado", "mensaje_borrador", "pendiente_aprobacion", "aprobado", "contactado", "en_conversacion", "interesado", "reunion_agendada",
     "demo_realizada", "propuesta_enviada", "negociacion", "ganado"];
   const hist = await all(env, "SELECT lead_id, resumen FROM interactions WHERE tipo='cambio_estado'");
-  const O = outcomeSets(leads, await all(env, "SELECT lead_id, direccion, tipo FROM interactions WHERE direccion='entrante' OR tipo IN ('mensaje_inicial','reunion')"));
+  const O = outcomeSets(leads, await all(env, "SELECT lead_id, direccion, tipo FROM interactions WHERE direccion='entrante' OR tipo IN ('mensaje_inicial','reunion','opt_out')"));
   const sets = { contactado: new Set(O.contactados), en_conversacion: new Set(O.respondieron), reunion_agendada: new Set(O.reuniones) };
   const reached = {}, reachedIds = {}, now = {};
   const byLead = {}; for (const x of hist) if (x.resumen.includes(" → ")) (byLead[x.lead_id] ||= []).push(x.resumen.split(" → ")[1].split(".")[0]);
@@ -313,6 +316,9 @@ export function todayView(leads, fus, today, in7, ints = []) {
       return live.filter((L) => r.has(L.lead_id) && ["contactado", "pausado"].includes(L.estado_pipeline)).map(S2); })(),
     semana: weekStats(ints, today),
     hitos: milestones(ints, leads),
+    // Registros viejos con la fecha pegada (a veces repetida) en el texto de la próxima acción: una persona los limpia con un clic.
+    acciones_sucias: live.filter((L) => /·\s*\d{4}-\d{2}-\d{2}/.test(L.proxima_accion || "")).map((L) => ({ lead_id: L.lead_id, nombre_negocio: L.nombre_negocio,
+      proxima_accion: cleanAction(L.proxima_accion), proximo_seguimiento: L.proximo_seguimiento || "" })),
   };
 }
 export async function today(env) {

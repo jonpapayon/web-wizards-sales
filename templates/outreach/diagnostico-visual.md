@@ -20,7 +20,7 @@ Ejemplos de referencia: `data/outreach/diagnosticos/WW-20261111-014/` (captura v
 - Los clics y formularios están bloqueados: si algo solo aparece al hacer clic, se lee el destino del enlace en el snapshot y se abre directamente.
 
 ## Estructura (dos hojas carta como máximo)
-1. Encabezado: «Preparado por Web Wizards · Jonathan», mes y año.
+1. Encabezado: «Preparado por Web Wizards · Jonatan», mes y año.
 2. Título: «Cómo llega un paciente nuevo a {{nombre_negocio}}» (o cliente, clienta o familia, según el nicho) y una línea que aclare que todo es público y comprobable.
 3. Lo que ya hacen bien: de 2 a 4 puntos del §10.2. Una identidad PROBABLE se escribe como «parece ser la suya». La calificación de Google, si es buena, va aquí.
 4. Hasta tres oportunidades (§10.4), cada una con:

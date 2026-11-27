@@ -39,7 +39,7 @@ Ejemplos de `{{impacto_en_una_frase}}` (elegir el que corresponda a una señal v
 >
 > Ese punto también va en el diagnóstico que preparamos para {{nombre_negocio}}. ¿Se lo envío a este correo o a otra persona del equipo?
 >
-> Jonathan, de Web Wizards
+> Jonatan, de Web Wizards
 >
 > Si prefiere no recibir más correos, responda 'baja' y no volveremos a escribirle.
 
@@ -52,7 +52,7 @@ Ejemplos de `{{impacto_en_una_frase}}` (elegir el que corresponda a una señal v
 >
 > Lo pregunto porque una de las recomendaciones del diagnóstico va justo sobre eso. Si le sirve, se lo envío.
 >
-> Jonathan, de Web Wizards
+> Jonatan, de Web Wizards
 >
 > Si prefiere no recibir más correos, responda 'baja' y no volveremos a escribirle.
 
@@ -61,7 +61,7 @@ Si la señal del lead no tiene que ver con mensajes o citas, cambiar la pregunta
 ## FU3 (D+14): cierre corto (último mensaje; la promesa se cumple)
 
 ### FU3-whatsapp / FU3-dm
-> {{saludo}}, le escribo por última vez sobre esto. Si más adelante quiere el diagnóstico de {{nombre_negocio}}, me escribe por aquí y se lo mando. ¡Éxito con la clínica!
+> {{saludo}}, le escribo por última vez sobre esto. Si más adelante quiere el diagnóstico de {{nombre_negocio}}, me escribe por aquí y se lo mando. ¡Mucho éxito!
 
 ### FU3-email
 **Asunto:** Cierro el tema
@@ -69,7 +69,7 @@ Si la señal del lead no tiene que ver con mensajes o citas, cambiar la pregunta
 >
 > Este es mi último correo sobre el diagnóstico de {{nombre_negocio}}. Si más adelante le sirve, responda a este mensaje y se lo envío.
 >
-> Jonathan, de Web Wizards
+> Jonatan, de Web Wizards
 
 ## Palabras
 
@@ -85,7 +85,7 @@ Sin cifras de estudios en los mensajes (casi todas son de EE.UU.); sirven solo p
 Prohibido, como hoy: «¿Vio mi mensaje?» como único contenido, presionar («no ha respondido», «última oportunidad»), precios y cualquier mensaje después de una baja.
 
 ## Llamadas (canal teléfono; solo una persona)
-- **Segunda llamada:** "Buenos días, soy Jonathan, de Web Wizards; llamé hace unos días por {{tema}}. ¿Tiene un minuto? Si no le interesa, lo anoto y no volvemos a llamar."
+- **Segunda llamada:** "Buenos días, soy Jonatan, de Web Wizards; llamé hace unos días por {{tema}}. ¿Tiene un minuto? Si no le interesa, lo anoto y no volvemos a llamar."
 - Después de la segunda llamada sin contacto, `perdido`.
 
 ## Mensaje en la fecha pedida por el lead (`pausado`)

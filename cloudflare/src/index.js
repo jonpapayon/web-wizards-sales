@@ -162,7 +162,7 @@ async function postRoutes(env, path, b, s, actor) {
     const [, id, op] = m;
     if (op === "contact") return crm.updateContact(env, id, b, actor);
     const commercial = (ch) => {  // campos del pipeline comercial que una persona captura al mover o editar el lead
-      for (const [k, n] of [["proxima_accion", 300], ["motivo_perdida", 40], ["fecha_demo", 10], ["fecha_propuesta", 10], ["monto_implementacion", 12], ["monto_mensual", 12]])
+      for (const [k, n] of [["proxima_accion", 300], ["decisor_nombre", 120], ["decisor_fuente_url", 300], ["motivo_perdida", 40], ["fecha_demo", 10], ["fecha_propuesta", 10], ["monto_implementacion", 12], ["monto_mensual", 12]])
         if (b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== "") ch[k] = k === "proxima_accion" ? crm.cleanAction(str(b[k], n)) : str(b[k], n);
       return ch;
     };

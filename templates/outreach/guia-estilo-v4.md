@@ -23,7 +23,7 @@ Profesional, seguro, directo, consultivo, natural y respetuoso, **sin ser sumiso
 
 ## 3. Estructura (en este orden)
 
-1. **Identificación breve:** «Soy Jonathan, de Web Wizards.»
+1. **Identificación breve:** «Soy Jonatan, de Web Wizards.»
 2. **Observación concreta** de la investigación: un HECHO de §10.7 del dossier que el dueño puede comprobar en 10 segundos.
 3. **Posible impacto comercial**, en una frase y en lenguaje del cliente (citas, pacientes, consultas). Sin cifras ni pérdidas económicas.
 4. **El diagnóstico gratuito como entregable ya preparado** (dossier §10.6): «Preparamos un diagnóstico con tres recomendaciones específicas para su clínica.»
@@ -84,7 +84,7 @@ No sacrificar precisión ni naturalidad por sonar persuasivo. Cada mensaje debe 
 ## Ejemplos (WhatsApp)
 
 **v4-A (Dr. Magaña):**
-> Dr. Magaña, soy Jonathan, de Web Wizards.
+> Dr. Magaña, soy Jonatan, de Web Wizards.
 >
 > Vi que su anuncio lleva las citas de sus 3 sedes a un solo WhatsApp.
 >
@@ -93,7 +93,7 @@ No sacrificar precisión ni naturalidad por sonar persuasivo. Cada mensaje debe 
 > Preparamos un diagnóstico con tres recomendaciones para ese proceso. ¿Quién de su equipo podría recibirlo?
 
 **v4-B (GS Dental Care):**
-> Equipo de GS Dental Care, soy Jonathan, de Web Wizards.
+> Equipo de GS Dental Care, soy Jonatan, de Web Wizards.
 >
 > El botón «Más información» de su anuncio de implantes lleva a gsdental.com, que hoy no muestra su clínica.
 >

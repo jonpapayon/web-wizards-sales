@@ -125,7 +125,7 @@ def active_states():  # SCHEMA se carga al arrancar (main), no al importar
     return set(SCHEMA["x-estados-con-seguimiento"])
 
 
-COMMERCIAL = {"proxima_accion": 300, "motivo_perdida": 40, "fecha_demo": 10, "fecha_propuesta": 10,
+COMMERCIAL = {"proxima_accion": 300, "decisor_nombre": 120, "decisor_fuente_url": 300, "motivo_perdida": 40, "fecha_demo": 10, "fecha_propuesta": 10,
               "monto_implementacion": 12, "monto_mensual": 12}
 
 
@@ -176,6 +176,10 @@ def api_today():
                       and any(i["lead_id"] == L["lead_id"] and i["direccion"] == "entrante" and i["tipo"] == "respuesta_lead" for i in ints)],
         "semana": week_stats(ints, today),
         "hitos": milestones(ints, leads),
+        "acciones_sucias": [{"lead_id": L["lead_id"], "nombre_negocio": L["nombre_negocio"],
+                             "proxima_accion": re.sub(r"\s*·\s*\d{4}-\d{2}-\d{2}", "", L.get("proxima_accion", "")).strip(),
+                             "proximo_seguimiento": L.get("proximo_seguimiento", "")}
+                            for L in live if re.search(r"·\s*\d{4}-\d{2}-\d{2}", L.get("proxima_accion", ""))],
     }
 
 
@@ -320,14 +324,16 @@ AFTER_MEETING = {"reunion_agendada", "demo_realizada", "propuesta_enviada", "neg
 def outcome_sets(leads, ints):
     """Misma definición que views.js › outcomeSets para KPIs, embudo y tasa de respuesta."""
     after_send = active_states() | {"ganado", "perdido"}
-    ent = {i["lead_id"] for i in ints if i["direccion"] == "entrante"}
+    ent = {i["lead_id"] for i in ints if i["direccion"] == "entrante" and i["tipo"] == "respuesta_lead"}
+    bajas = {i["lead_id"] for i in ints if i["tipo"] == "opt_out"} | {L["lead_id"] for L in leads if L.get("opt_out") == "true"}
     first = {i["lead_id"] for i in ints if i["tipo"] == "mensaje_inicial"}
     met = {i["lead_id"] for i in ints if i["tipo"] == "reunion"}
     ids = lambda f: [L["lead_id"] for L in leads if f(L)]
     return {"contactados": ids(lambda L: L.get("fecha_primer_contacto") or L["lead_id"] in first or L["estado_pipeline"] in after_send),
             "respondieron": ids(lambda L: L["lead_id"] in ent or L["estado_pipeline"] in AFTER_REPLY),
             "reuniones": ids(lambda L: L["lead_id"] in met or L["estado_pipeline"] in AFTER_MEETING),
-            "ganados": ids(lambda L: L["estado_pipeline"] == "ganado")}
+            "ganados": ids(lambda L: L["estado_pipeline"] == "ganado"),
+            "bajas": ids(lambda L: L["lead_id"] in bajas)}
 
 
 def api_summary():

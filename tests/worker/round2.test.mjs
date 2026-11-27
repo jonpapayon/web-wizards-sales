@@ -94,3 +94,21 @@ test("avance por botón: de Primer contacto a Oportunidad, Cierre y Ganado solo 
   const fun = (await s.get("/api/reports")).body.embudo;
   for (const st of ["contactado", "en_conversacion", "interesado", "propuesta_enviada", "ganado"]) assert.ok(fun.find((e) => e.etapa === st).ids.includes(L.lead_id), st);
 });
+
+test("conteo de respuestas: una sola regla (no cuenta las bajas) y aviso de fechas repetidas en la próxima acción", async () => {
+  const { call, env } = await setup({ seed: "real" });
+  const s = await loginAs(call);
+  // a: el mismo prospecto que usan las otras pruebas para Primer contacto; b: cualquier otro, solo para registrar su baja.
+  const a = (await env.DB.prepare("SELECT lead_id FROM leads WHERE opt_out='false' AND estado_pipeline NOT IN ('no_contactar') LIMIT 1").first()).lead_id;
+  const b = (await env.DB.prepare("SELECT lead_id FROM leads WHERE opt_out='false' AND estado_pipeline NOT IN ('no_contactar','ganado') AND lead_id<>? LIMIT 1").bind(a).first()).lead_id;
+  await env.DB.prepare("UPDATE leads SET estado_pipeline='contactado', aprobacion_estado='aprobado', aprobado_por='Ana', proximo_seguimiento='2026-12-15', proxima_accion='Enviar FU1 · 2026-11-18 · 2026-11-18' WHERE lead_id=?").bind(a).run();
+  assert.ok((await s.get("/api/today")).body.acciones_sucias.some((x) => x.lead_id === a && x.proxima_accion === "Enviar FU1"), "avisa y propone el texto limpio");
+  await s.post(`/api/leads/${a}/interaction`, { direccion: "entrante", tipo: "respuesta_lead", canal: "whatsapp", resumen: "Hola" });
+  assert.equal((await s.post(`/api/leads/${b}/optout`, { fuente: "Pidió la baja por WhatsApp" })).status, 200);
+  const sum = (await s.get("/api/summary")).body;
+  assert.ok(sum.listas.respondieron.includes(a)); assert.ok(!sum.listas.respondieron.includes(b), "la baja no cuenta como respuesta");
+  assert.ok(sum.listas.bajas.includes(b));
+  const fun = (await s.get("/api/reports")).body.embudo.find((e) => e.etapa === "en_conversacion");
+  assert.deepEqual([...fun.ids].sort(), [...sum.listas.respondieron].sort(), "el embudo y el resumen cuentan lo mismo");
+  assert.ok(!(await s.get("/api/today")).body.acciones_sucias.some((x) => x.lead_id === a), "al pasar a Respondió se limpió el texto");
+});

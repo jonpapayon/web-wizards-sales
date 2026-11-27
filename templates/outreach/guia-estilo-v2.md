@@ -20,7 +20,7 @@
 2. **Pregunta que incomoda, apoyada en ese hecho.** Es una pregunta, no una afirmación sobre su operación.
    - «¿Quién contesta los mensajes que llegan a las 11 de la noche?»
    - «¿Cuántos se quedan sin cita mientras esperan respuesta?»
-3. **Identificación breve:** «Soy Jonathan, de Web Wizards.»
+3. **Identificación breve:** «Soy Jonatan, de Web Wizards.»
 4. **Lo que hacemos, en primera persona y concreto** (no «podemos ayudar»).
    - «Le armamos un WhatsApp que agenda solo: el paciente elige sede y hora, y le llega recordatorio.»
    - Es una descripción del servicio. Nunca se promete un resultado («más pacientes», «el doble de citas») ni un plazo.
@@ -46,10 +46,10 @@
 ## Ejemplos completos
 
 **WhatsApp, v2-A (Dr. Magaña):**
-> Dr. Magaña, su anuncio manda pacientes de 3 sedes a un solo WhatsApp. ¿Quién les contesta fuera de horario? Soy Jonathan, de Web Wizards. Le armamos un chat que agenda solo: cada familia elige sede y hora, y le llega recordatorio. ¿Lo vemos 10 minutos el jueves o el viernes? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
+> Dr. Magaña, su anuncio manda pacientes de 3 sedes a un solo WhatsApp. ¿Quién les contesta fuera de horario? Soy Jonatan, de Web Wizards. Le armamos un chat que agenda solo: cada familia elige sede y hora, y le llega recordatorio. ¿Lo vemos 10 minutos el jueves o el viernes? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
 
 **WhatsApp, v2-B (Lumidental):**
-> Equipo de Lumidental: su anuncio muestra «+4739 personas han escrito». ¿Quién contesta a las 11 de la noche? Soy Jonathan, de Web Wizards. Hacemos que cada mensaje reciba respuesta y aparte su valoración en el mismo chat. Si le interesa, respóndame "sí" y se lo explico en 3 mensajes. Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
+> Equipo de Lumidental: su anuncio muestra «+4739 personas han escrito». ¿Quién contesta a las 11 de la noche? Soy Jonatan, de Web Wizards. Hacemos que cada mensaje reciba respuesta y aparte su valoración en el mismo chat. Si le interesa, respóndame "sí" y se lo explico en 3 mensajes. Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
 
 ## Al reescribir un borrador existente
 
@@ -58,4 +58,4 @@
 - La tabla de trazabilidad se actualiza: cada afirmación nueva lleva su fila y su evidencia.
 - La «Verificación previa al envío» y las notas para quien aprueba se conservan.
 - En el encabezado: `prueba: v2-A|v2-B`, `estilo: v2`, `compliance: pendiente`.
-- Se agrega una línea al «## Historial»: «2026-11-13: reescrito a estilo v2 (asertivo), firma Jonathan, prueba v2-X».
+- Se agrega una línea al «## Historial»: «2026-11-13: reescrito a estilo v2 (asertivo), firma Jonatan, prueba v2-X».

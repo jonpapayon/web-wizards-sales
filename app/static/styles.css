@@ -709,3 +709,14 @@ details.card > summary { cursor: pointer; }
 .dup-diff ul { margin: 4px 0 0; padding-left: 18px; }
 .party.clickable { cursor: pointer; }
 .replied-where { margin-top: 14px; font-size: 13px; }
+.next-dates { font-size: 13px; margin-top: 2px; }
+.week-total { margin: 10px 0 0; font-size: 13px; }
+
+/* Seguimientos: texto ya personalizado y listo para copiar */
+.fu-composer { display: grid; gap: 8px; }
+.fu-area { width: 100%; min-height: 160px; font: inherit; line-height: 1.5; resize: vertical; }
+.fu-subject { width: 100%; }
+.fu-warns { margin: 0; padding-left: 18px; font-size: 13px; color: var(--warn); }
+.fu-forlead { margin: 10px 0; }
+.contact-name { margin: 4px 0 8px; font-size: 14px; }
+.bulk-note p { margin: 0 0 4px; white-space: normal; overflow: visible; }

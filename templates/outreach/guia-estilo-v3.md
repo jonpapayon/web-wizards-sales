@@ -14,7 +14,7 @@
 - Sin estadísticas ni pérdidas económicas.
 - Sin datos de salud.
 - Nunca decir que el negocio «no tiene» algo que solo es HIPÓTESIS.
-- Firma «Jonathan, de Web Wizards».
+- Firma «Jonatan, de Web Wizards».
 - Frase de baja canónica del canal.
 - Envío manual por una persona.
 
@@ -25,7 +25,7 @@
 2. **Reconocimiento positivo (si hay HECHO), breve y sin halago vacío.**
    - «Se nota que invierten en atraer pacientes.»
    - «Tienen 4.8 en Google con 120 reseñas.»
-3. **Identificación:** «Soy Jonathan, de Web Wizards.»
+3. **Identificación:** «Soy Jonatan, de Web Wizards.»
 4. **Oferta de la auditoría, ya hecha y gratuita, sin vender el servicio.**
    - «Le preparé una auditoría breve y gratuita con 3 oportunidades para que más de esos mensajes terminen en cita.»
    - La oportunidad anunciada es la prioridad 1 de §10.4, en lenguaje del cliente.
@@ -51,10 +51,10 @@ Medición: respuestas por variante a los 5 días hábiles, con un mínimo de 15 
 ## Ejemplos
 
 **WhatsApp, v3-A (Dr. Magaña):**
-> Dr. Magaña, vi que su anuncio lleva las citas de sus 3 sedes a un solo WhatsApp. Soy Jonathan, de Web Wizards. Le preparé una auditoría breve y gratuita con 3 oportunidades para que más de esos mensajes terminen en cita. ¿Se la envío por aquí? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
+> Dr. Magaña, vi que su anuncio lleva las citas de sus 3 sedes a un solo WhatsApp. Soy Jonatan, de Web Wizards. Le preparé una auditoría breve y gratuita con 3 oportunidades para que más de esos mensajes terminen en cita. ¿Se la envío por aquí? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
 
 **WhatsApp, v3-B (GS Dental Care):**
-> Equipo de GS Dental Care: el botón «Más información» de su anuncio de implantes lleva a gsdental.com, que hoy no muestra su clínica. Soy Jonathan, de Web Wizards. Preparé una auditoría breve y gratuita con 3 puntos para que ese anuncio rinda más. ¿Prefiere que se la mande por aquí o por correo? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
+> Equipo de GS Dental Care: el botón «Más información» de su anuncio de implantes lleva a gsdental.com, que hoy no muestra su clínica. Soy Jonatan, de Web Wizards. Preparé una auditoría breve y gratuita con 3 puntos para que ese anuncio rinda más. ¿Prefiere que se la mande por aquí o por correo? Si prefiere no recibir mensajes, dígamelo y no vuelvo a escribir.
 
 ## Formato del borrador
 

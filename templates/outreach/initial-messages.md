@@ -11,11 +11,11 @@
 | `{{hecho_especifico}}` | Observación de la señal de mayor peso (sección 6 del dossier) |
 | `{{impacto_cliente}}` | Consecuencia para el paciente/cliente, redactada en neutro, sin cifras inventadas |
 | `{{propuesta}}` | Servicio `servicio_recomendado[0]` en lenguaje simple |
-| `{{remitente}}` | Identidad del remitente. Por defecto: "Jonathan, de Web Wizards" (aprobado el 2026-11-13; antes "el equipo comercial de Web Wizards"). Estilo vigente: `guia-estilo-v4.md` (consultivo, diagnóstico gratuito). Nunca afirmar experiencia o clientes previos que no estén demostrados. |
+| `{{remitente}}` | Identidad del remitente. Por defecto: "Jonatan, de Web Wizards" (aprobado el 2026-11-13; antes "el equipo comercial de Web Wizards"). Estilo vigente: `guia-estilo-v4.md` (consultivo, diagnóstico gratuito). Nunca afirmar experiencia o clientes previos que no estén demostrados. |
 | `{{diagnostico}}` | Entregable ya preparado (dossier §10.6), p. ej. "tres recomendaciones específicas para su clínica" |
 
 ## Estructura común (guía v4)
-1. Saludo + identificación breve: «soy Jonathan, de Web Wizards» (1 línea).
+1. Saludo + identificación breve: «soy Jonatan, de Web Wizards» (1 línea).
 2. Observación concreta de la investigación (1 línea).
 3. Posible impacto comercial para sus pacientes/clientes (1 línea, sin cifras).
 4. El diagnóstico gratuito como entregable ya preparado (1 línea). No se describe el servicio.

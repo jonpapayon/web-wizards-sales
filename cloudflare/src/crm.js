@@ -104,7 +104,7 @@ export async function updateLead(env, leadId, changes, actor, nota = "", approve
 
 // Contacto capturado por una persona en el dashboard o, con soloVacios, por el agente: exige fuente y respeta duplicados y lista de exclusión.
 // Solo completa o corrige; no borra datos. Un campo vacío se deja como está.
-// soloVacios (agente, autorizado por Jonathan el 2026-11-24): solo llena campos vacíos y solo antes de la aprobación humana.
+// soloVacios (agente, autorizado por Jonatan el 2026-11-24): solo llena campos vacíos y solo antes de la aprobación humana.
 const AGENT_CONTACT_STATES = new Set(["calificado", "mensaje_borrador", "pendiente_aprobacion"]);
 export async function updateContact(env, leadId, b, actor, { soloVacios = false } = {}) {
   const v = (k, n) => String(b[k] ?? "").trim().slice(0, n);
