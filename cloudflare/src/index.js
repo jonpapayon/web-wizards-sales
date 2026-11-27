@@ -1,13 +1,14 @@
 // Web Wizards Sales OS — Cloudflare Worker (API + dashboard protegido).
 // No existe ninguna ruta que envíe mensajes, correos, WhatsApp o formularios. Aprobar = autorizar uso manual del borrador.
 import { CRMError, HEADERS, nowIso } from "./rules.js";
-import { all, first, q, run, tx, auditStmt } from "./db.js";
+import { all, first, q, run, tx, auditStmt, latestDoc } from "./db.js";
 import { login, logout, getSession, machineScope, rateLimit, verifyAccess, clientIp } from "./auth.js";
 import * as crm from "./crm.js";
 import * as views from "./views.js";
 import * as engine from "./engine.js";
 import { denueCall, toBusiness } from "./denue.js";
 import { POLICIES, APPROVAL_RULES } from "./generated/content.js";
+import { renderDiagnosis, diagPath, capturePath, MAX_CAPTURE } from "./diagnostico.js";
 
 export const VERSION = "2.0.0";
 const MAX_BODY = 64 * 1024;
@@ -31,12 +32,12 @@ function originOk(env, req) {
   const host = new URL(req.url).host;
   try { return new URL(o).host === host; } catch { return false; }
 }
-async function body(req) {
+async function body(req, max = MAX_BODY) {
   const len = parseInt(req.headers.get("Content-Length") || "0", 10);
-  if (len > MAX_BODY) throw new CRMError("Solicitud demasiado grande.", 413);
+  if (len > max) throw new CRMError("Solicitud demasiado grande.", 413);
   if (!(req.headers.get("Content-Type") || "").startsWith("application/json")) throw new CRMError("Se esperaba JSON.", 415);
   const text = await req.text();
-  if (text.length > MAX_BODY) throw new CRMError("Solicitud demasiado grande.", 413);
+  if (text.length > max) throw new CRMError("Solicitud demasiado grande.", 413);
   const b = text ? JSON.parse(text) : {};
   if (!b || typeof b !== "object" || Array.isArray(b)) throw new CRMError("Se esperaba un objeto JSON.");
   return b;
@@ -107,12 +108,15 @@ async function getRoutes(env, path, url, s) {
   if (path === "/api/session") return json(200, { token: s.csrf, entorno: env.WW_ENTORNO || "real", version: VERSION, backend: "worker", usuario: s.usuario, nombre: s.nombre });
   const simple = { "/api/summary": views.summary, "/api/pipeline": views.pipeline, "/api/drafts": views.drafts, "/api/research": views.research,
     "/api/followups": views.followups, "/api/today": views.today, "/api/reports": views.reports, "/api/config": (e) => views.config(e, POLICIES, APPROVAL_RULES),
-    "/api/leads": async (e) => ({ leads: (await all(e, "SELECT * FROM leads ORDER BY lead_id")).map(views.leadSummary) }),
+    "/api/leads": async (e) => { const ds = await views.diagStates(e); return { leads: (await all(e, "SELECT * FROM leads ORDER BY lead_id")).map((L) => ({ ...views.leadSummary(L), diag_estado: ds[L.lead_id] || "" })) }; },
     "/api/prospecting": async (e) => ({ solicitudes: await Promise.all((await all(e, "SELECT id FROM research_requests ORDER BY id DESC LIMIT 50")).map((r) => engine.getRequest(e, r.id))),
-      denue: !!e.DENUE_TOKEN, investigador: !!e.WORKER_TOKEN }) };
+      denue: !!e.DENUE_TOKEN, investigador: !!e.WORKER_TOKEN,
+      investigador_visto: (await first(e, "SELECT MAX(tomado_en) AS t FROM research_jobs"))?.t || "" }) };
   if (simple[path]) return json(200, await simple[path](env));
   let m = path.match(new RegExp(`^/api/leads/${LEAD}$`));
   if (m) return json(200, await views.leadDetail(env, m[1], await crm.getLead(env, m[1])));
+  m = path.match(new RegExp(`^/api/leads/${LEAD}/diagnostico$`));
+  if (m) return diagnosisPage(env, m[1], s);
   m = path.match(/^\/api\/prospecting\/(\d+)$/);
   if (m) return json(200, await engine.getRequest(env, parseInt(m[1], 10)));
   m = path.match(/^\/api\/export\/(leads|interactions|followups|suppression)\.csv$/);
@@ -132,6 +136,18 @@ async function getRoutes(env, path, url, s) {
   return json(404, { ok: false, error: "Ruta no encontrada." });
 }
 
+// Página del diagnóstico visual (solo con sesión). Se abre en otra pestaña y se descarga en PDF; el CRM no la envía.
+async function diagnosisPage(env, id, s) {
+  const L = await crm.getLead(env, id);
+  const doc = await latestDoc(env, diagPath(id));
+  if (!doc) return json(404, { ok: false, error: "Este prospecto no tiene diagnóstico visual todavía." });
+  const d = JSON.parse(doc.content);
+  const captures = {};
+  for (const x of d.hallazgos) if (x.captura) { const c = await latestDoc(env, capturePath(id, x.captura.archivo)); if (c) captures[x.captura.archivo] = c.content; }
+  await auditStmt(env, "diagnostico.visto", `dashboard:${s.nombre}`, id, { version: doc.version }).run();
+  return new Response(renderDiagnosis(L, d, captures), { headers: { "Content-Type": "text/html; charset=utf-8", ...SEC } });
+}
+
 async function events(env, url) {
   const since = str(url.searchParams.get("since"), 40);
   const limit = Math.min(parseInt(url.searchParams.get("limit") || "200", 10) || 200, 1000);
@@ -141,9 +157,10 @@ async function events(env, url) {
 }
 
 async function postRoutes(env, path, b, s, actor) {
-  let m = path.match(new RegExp(`^/api/leads/${LEAD}/(transition|approve|request-changes|interaction|optout|draft|next)$`));
+  let m = path.match(new RegExp(`^/api/leads/${LEAD}/(transition|approve|request-changes|interaction|optout|draft|next|contact)$`));
   if (m) {
     const [, id, op] = m;
+    if (op === "contact") return crm.updateContact(env, id, b, actor);
     const commercial = (ch) => {  // campos del pipeline comercial que una persona captura al mover o editar el lead
       for (const [k, n] of [["proxima_accion", 300], ["motivo_perdida", 40], ["fecha_demo", 10], ["fecha_propuesta", 10], ["monto_implementacion", 12], ["monto_mensual", 12]])
         if (b[k] !== undefined && b[k] !== null && String(b[k]).trim() !== "") ch[k] = str(b[k], n);
@@ -226,7 +243,7 @@ const AGENT_SET = new Set(["criterios", "puntaje_icp", "puntaje_oportunidad", "p
 const AGENT_STATES = new Set(["mensaje_borrador", "pendiente_aprobacion", "descartado"]);  // nunca aprobado, contactado ni posteriores
 
 async function agentRoutes(env, req, path, url, actor) {
-  const b = req.method === "POST" ? await body(req) : {};
+  const b = req.method === "POST" ? await body(req, path.endsWith("/captura") ? MAX_CAPTURE + 4096 : MAX_BODY) : {};
   if (req.method === "GET" && path === "/api/agent/leads")
     return json(200, { leads: (await all(env, "SELECT * FROM leads ORDER BY lead_id")).map((L) => Object.fromEntries(AGENT_READ.map((k) => [k, L[k] ?? ""]))) });
   let m = path.match(new RegExp(`^/api/agent/leads/${LEAD}$`));
@@ -244,9 +261,12 @@ async function agentRoutes(env, req, path, url, actor) {
     if (m[2] === "register") return json(200, { ok: true, resultado: await crm.registerCandidate(env, m[1], actor, b.sucursal_de ? str(b.sucursal_de, 20) : null) });
     return json(200, { ok: true, resultado: await crm.rejectCandidate(env, m[1], str(b.motivo, 500) || "rechazado por el agente", actor) });
   }
-  m = path.match(new RegExp(`^/api/agent/leads/${LEAD}/(draft|doc|update)$`));
+  m = path.match(new RegExp(`^/api/agent/leads/${LEAD}/(draft|doc|update|contact|diagnostico|captura)$`));
   if (req.method === "POST" && m) {
     const [, id, op] = m;
+    if (op === "diagnostico") return json(200, { ok: true, resultado: await crm.saveDiagnosis(env, id, b.diagnostico, actor) });
+    if (op === "captura") return json(200, { ok: true, resultado: await crm.saveCapture(env, id, str(b.archivo, 80), b.content, actor) });
+    if (op === "contact") return json(200, { ok: true, resultado: await crm.updateContact(env, id, b, actor, { soloVacios: true }) });
     if (op === "draft") return json(200, { ok: true, resultado: await crm.saveDraft(env, id, str(b.content, 50000), actor) });
     if (op === "doc") {
       const kind = str(b.kind, 20);

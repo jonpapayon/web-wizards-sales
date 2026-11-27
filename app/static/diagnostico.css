@@ -1,0 +1,86 @@
+/* Diagnóstico visual (cloudflare/src/diagnostico.js). Archivo aparte: la CSP del Worker bloquea estilos en línea. */
+:root{
+  --ink:#14212b; --muted:#5b6b78; --line:#e3e8ec; --bg:#f6f8fa; --card:#fff;
+  --brand:#5b3df5; --brand-soft:#efebff; --ok:#167a4a; --ok-soft:#e8f6ee;
+  --warn:#b4530a; --warn-soft:#fff3e6;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.page{max-width:760px;margin:0 auto;padding:32px 20px 48px}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:28px}
+.from{font-size:13px;color:var(--muted)}
+.from b{color:var(--brand);font-weight:700}
+.date{font-size:13px;color:var(--muted);text-align:right}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
+.lead{color:var(--muted);margin:0 0 28px;font-size:17px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 22px 18px;margin-bottom:16px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 14px}
+.good{background:var(--ok-soft);border-color:#cbe9d8}
+.good h2{color:var(--ok)}
+.good ul{margin:0;padding-left:20px}
+.good li{margin-bottom:6px}
+.finding{display:grid;grid-template-columns:36px 1fr;gap:14px;padding:16px 0;border-top:1px solid var(--line)}
+.finding:first-of-type{border-top:0;padding-top:4px}
+.num{width:32px;height:32px;border-radius:50%;background:var(--brand-soft);color:var(--brand);font-weight:700;display:grid;place-items:center}
+.finding h3{margin:2px 0 6px;font-size:18px}
+.finding p{margin:0 0 8px}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;margin-bottom:8px}
+.tag.fact{background:var(--warn-soft);color:var(--warn)}
+.tag.q{background:var(--brand-soft);color:var(--brand)}
+.impact{font-size:15px;color:var(--muted)}
+/* Captura vertical (celular): al lado del texto. Horizontal: ocupa el ancho y el texto pasa abajo (flex-wrap). */
+.evidence{margin:14px 0 6px;display:flex;flex-wrap:wrap;gap:12px 18px;align-items:flex-start}
+.evidence img{display:block;width:auto;height:auto;max-width:100%;max-height:420px;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 18px rgba(20,33,43,.08)}
+.evidence figcaption{flex:1 1 220px;min-width:0}
+.evidence figcaption{font-size:14px;color:var(--muted)}
+.evidence figcaption strong{color:var(--ink)}
+.src{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.cta{background:var(--ink);color:#fff;border:0}
+.cta h2{color:#b9c6d0}
+.cta p{margin:0 0 10px}
+.cta ul{margin:6px 0 14px;padding-left:20px}
+.cta .slots{font-weight:600}
+footer{font-size:12px;color:var(--muted);margin-top:20px}
+@media (max-width:560px){
+  h1{font-size:25px}
+  .evidence img{max-height:380px}
+}
+.toolbar{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 20px;background:#fff;border-bottom:1px solid var(--line);font-size:14px;color:var(--muted)}
+.toolbar b{color:var(--ink)}
+.toolbar button{font:inherit;font-weight:600;color:#fff;background:var(--brand);border:0;border-radius:8px;padding:8px 14px;cursor:pointer}
+.toolbar button:focus-visible{outline:3px solid var(--brand-soft);outline-offset:2px}
+.checklist{max-width:760px;margin:16px auto 0;padding:14px 18px;border:1px solid #f1d3b0;background:var(--warn-soft);border-radius:12px;font-size:14px}
+.checklist ul{margin:6px 0 0;padding-left:20px}
+.missing{padding:10px 12px;border:1px dashed var(--warn);border-radius:8px;color:var(--warn);font-size:14px}
+/* Impresión / «Guardar como PDF» (carta). Los navegadores quitan los fondos al imprimir: se fuerzan para que
+   el bloque oscuro del cierre, la tarjeta verde y las etiquetas se vean. Solo se evita partir piezas pequeñas
+   (cada hallazgo, la captura, el cierre); partir secciones completas dejaba medias hojas en blanco. */
+@page{size:letter;margin:14mm 14mm 16mm}
+@media print{
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .no-print{display:none!important}
+  html,body{background:#fff;font-size:12.5px;line-height:1.5}
+  .page{max-width:none;padding:0}
+  header{margin-bottom:16px}
+  h1{font-size:23px;margin-bottom:6px}
+  .lead{font-size:13.5px;margin-bottom:16px}
+  section{padding:14px 16px 10px;margin-bottom:12px;border-radius:10px}
+  h2{margin-bottom:10px;break-after:avoid;page-break-after:avoid}
+  .finding{padding:10px 0;gap:12px;grid-template-columns:30px 1fr}
+  .finding h3{font-size:15px}
+  .num{width:26px;height:26px;font-size:13px}
+  /* Un hallazgo SÍ puede partirse entre hojas (si no, salta completo y deja media hoja vacía). Lo que no se parte:
+     la captura con su pie, el cierre, cada viñeta y cada párrafo corto; el título queda pegado a su texto. */
+  .good li,.cta,figure,.evidence,.finding p{break-inside:avoid;page-break-inside:avoid}
+  .tag,.finding h3,.finding p:has(+ .evidence){break-after:avoid;page-break-after:avoid}
+  p,li{orphans:3;widows:3}
+  .evidence{gap:10px 14px;margin:10px 0 4px;flex-wrap:nowrap;align-items:flex-start}
+  /* Captura más baja y nunca a todo el ancho: el pie va al lado y el hallazgo ocupa menos alto. */
+  .evidence img{max-height:230px;max-width:62%;box-shadow:none}
+  .evidence figcaption{flex:1 1 0}
+  .impact,.evidence figcaption{font-size:12px}
+  .src{font-size:10.5px}
+  .tag{font-size:10.5px;margin-bottom:4px;display:block;width:fit-content}
+  .finding p{margin-bottom:6px}
+  footer{margin-top:10px}
+}

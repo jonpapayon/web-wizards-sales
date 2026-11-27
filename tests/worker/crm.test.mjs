@@ -25,6 +25,7 @@ test("los 4 prospectos originales están en D1 con identidad, clase y puntaje", 
   const d = await s.get("/api/leads/WW-20261111-001");
   assert.ok(d.body.dossier.includes("Aiteli")); assert.ok(d.body.evidencia.evidencias.length >= 1); assert.ok(d.body.borradores.length >= 1);
   assert.equal(d.body.borradores[0].meta.version, "2");
+  assert.equal(d.body.catalogo_oportunidades.modulos.A.implementacion, 6000);  // catálogo interno de oportunidades en la ficha
 });
 
 test("reconciliación: la exportación CSV desde D1 coincide fila a fila con los CSV originales", async () => {
@@ -215,6 +216,8 @@ test("agente (AGENT_TOKEN): sube y registra candidatos, redacta y recalifica; nu
   const reg = await post(`/api/agent/candidates/${up.body.resultado.id}/register`, {});
   assert.equal(reg.status, 200, JSON.stringify(reg.body));
   const leadId = reg.body.resultado.registrado;
+  const det = await get(`/api/agent/leads/${leadId}`);
+  assert.equal(det.status, 200); assert.ok(!("catalogo_oportunidades" in det.body), "el agente no recibe la guía de precios");
   // borrador y paso a pendiente de aprobación
   assert.equal((await post(`/api/agent/leads/${leadId}/draft`, { content: "---\nestado: mensaje_borrador\n---\nHola" })).status, 200);
   assert.equal((await post(`/api/agent/leads/${leadId}/update`, { set: { estado_pipeline: "mensaje_borrador" } })).status, 200);

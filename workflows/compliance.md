@@ -31,7 +31,7 @@ Las reglas de uso están en `policies/consent.md`. Aquí solo el riesgo de plata
 
 ## 5. Email
 - Remitente real y dominio propio de Web Wizards con SPF, DKIM y DMARC configurados (pendiente técnico).
-- Asunto no engañoso, firma con identificación y frase de baja.
+- Asunto no engañoso y firma con identificación. Frase de baja: según `policies/opt-out.md` §5 (no va en el primer contacto; toda petición de no recibir correos se respeta de inmediato).
 - Nunca listas compradas ni correos deducidos.
 
 ## 6. Plataformas de investigación

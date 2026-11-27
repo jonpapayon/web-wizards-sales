@@ -15,12 +15,14 @@ registrar contactos ni bajas, ni leer la lista de exclusión o la auditoría (lo
     python3 scripts/ww_remote.py reject CANDIDATO --motivo "..."
     python3 scripts/ww_remote.py doc WW-... dossier|evidencia data/research/archivo
     python3 scripts/ww_remote.py draft WW-... data/outreach/WW-...-inicial.md
+    python3 scripts/ww_remote.py diagnostico WW-... data/outreach/diagnosticos/WW-.../diagnostico.json   (sube también sus capturas)
+    python3 scripts/ww_remote.py contact WW-... [--email x] [--whatsapp 10dígitos] --fuente https://...   (solo campos vacíos, antes de aprobar)
     python3 scripts/ww_remote.py update WW-... --set campo=valor [...] [--nota "..."]
 
 Configuración: AGENT_TOKEN y WW_API_BASE (por defecto https://sales.webwizards.click) desde el entorno o .dev.vars.
 El token nunca se imprime. Solo se suben archivos de data/staging, data/research y data/outreach.
 """
-import argparse, json, os, ssl, sys, urllib.error, urllib.request
+import argparse, base64, json, os, ssl, sys, urllib.error, urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -94,6 +96,21 @@ def local_file(p, exts):
     return path.read_text(encoding="utf-8")
 
 
+IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
+
+
+def local_image(p):
+    """Captura junto al JSON del diagnóstico, como data URI. Misma regla de carpetas que local_file."""
+    path = Path(p).resolve()
+    if not any(path.is_relative_to(d.resolve()) for d in UPLOAD_DIRS):
+        raise RemoteError(f"Solo se suben archivos de data/staging, data/research o data/outreach: {p}")
+    if path.suffix.lower() not in IMAGE_TYPES:
+        raise RemoteError(f"Extensión de captura no permitida ({path.suffix}).")
+    if not path.exists():
+        raise RemoteError(f"No existe la captura {path.name} junto al diagnóstico.")
+    return f"data:image/{IMAGE_TYPES[path.suffix.lower()]};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -106,7 +123,9 @@ def main():
     c = sub.add_parser("reject"); c.add_argument("candidato"); c.add_argument("--motivo", required=True)
     c = sub.add_parser("doc"); c.add_argument("lead_id"); c.add_argument("kind", choices=["dossier", "evidencia"]); c.add_argument("archivo")
     c = sub.add_parser("draft"); c.add_argument("lead_id"); c.add_argument("archivo")
+    c = sub.add_parser("diagnostico"); c.add_argument("lead_id"); c.add_argument("archivo")
     c = sub.add_parser("update"); c.add_argument("lead_id"); c.add_argument("--set", action="append", default=[]); c.add_argument("--nota")
+    c = sub.add_parser("contact"); c.add_argument("lead_id"); c.add_argument("--email"); c.add_argument("--whatsapp"); c.add_argument("--fuente", required=True)
     a = ap.parse_args()
     try:
         if a.cmd == "ping":
@@ -139,6 +158,21 @@ def main():
                        {"kind": a.kind, "content": local_file(a.archivo, {".md"} if a.kind == "dossier" else {".json"})})
         elif a.cmd == "draft":
             out = call("POST", f"/api/agent/leads/{a.lead_id}/draft", {"content": local_file(a.archivo, {".md"})})
+        elif a.cmd == "diagnostico":
+            diag = json.loads(local_file(a.archivo, {".json"}))
+            folder = ((ROOT / a.archivo) if not Path(a.archivo).is_absolute() else Path(a.archivo)).resolve().parent
+            names = [h["captura"]["archivo"] for h in diag.get("hallazgos", [])
+                     if isinstance(h, dict) and isinstance(h.get("captura"), dict) and h["captura"].get("archivo")]
+            # Una captura que aún no existe (p. ej. la de un anuncio que una persona toma con su sesión) no frena el diagnóstico:
+            # la página muestra «Falta subir la captura» y se vuelve a correr este comando cuando esté en la carpeta.
+            images = {n: local_image(folder / n) for n in names if (folder / n).exists()}
+            out = call("POST", f"/api/agent/leads/{a.lead_id}/diagnostico", {"diagnostico": diag})  # el Worker valida antes de subir capturas
+            out["capturas_subidas"] = [call("POST", f"/api/agent/leads/{a.lead_id}/captura", {"archivo": n, "content": c})["resultado"]["guardado"]
+                                       for n, c in images.items()]
+            out["capturas_faltantes"] = [n for n in names if n not in images]
+        elif a.cmd == "contact":
+            out = call("POST", f"/api/agent/leads/{a.lead_id}/contact",
+                       {"email_publico": a.email or "", "whatsapp_publico": a.whatsapp or "", "fuente_url": a.fuente})
         else:
             sets = {}
             for s in a.set:

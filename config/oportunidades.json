@@ -1,0 +1,47 @@
+{
+  "_nota": "Uso interno. Une cada problema detectado (señal del esquema) o servicio recomendado con qué venderle, su precio de lanzamiento y la pregunta para confirmarlo. Los precios salen de templates/propuestas/guia-precios.md: si cambian allá, se cambian aquí. Nunca se envían al cliente.",
+  "modulos": {
+    "A": { "nombre": "Citas por WhatsApp", "que_es": "WhatsApp que contesta a cualquier hora, toma los datos del paciente, agenda y manda recordatorios.", "implementacion": 6000, "mensual": 1500 },
+    "C": { "nombre": "Agente de IA", "que_es": "Responde preguntas frecuentes y pasa a una persona cuando hace falta. Se suma al módulo A.", "implementacion": 5000, "mensual": 1000, "se_suma_a": "A" },
+    "D": { "nombre": "Sitio que convierte", "que_es": "Sitio rápido, apto para celular, que lleva al paciente a escribir o agendar. Se suma al módulo A.", "implementacion": 6000, "mensual": 0, "se_suma_a": "A" },
+    "B": { "nombre": "Seguimiento comercial", "que_es": "Seguimiento automático a interesados que no han cerrado.", "implementacion": 8000, "mensual": 2000 },
+    "F": { "nombre": "Reputación", "que_es": "Pide reseñas a pacientes satisfechos y ayuda a responder opiniones.", "implementacion": 3000, "mensual": 800 },
+    "E": { "nombre": "Sistema o automatización a la medida", "que_es": "Se cotiza después de un diagnóstico.", "implementacion": null, "mensual": null },
+    "REGALO": { "nombre": "Regalo (guía gratis)", "que_es": "Arreglo sencillo que les explicas gratis para ganar confianza.", "implementacion": 0, "mensual": 0 }
+  },
+  "senales": {
+    "BOOK_PHONE_ONLY": { "problema": "Solo se puede agendar por teléfono", "modulo": "A", "pregunta": "¿Qué pasa con quien quiere agendar de noche o cuando no pueden contestar?" },
+    "BOOK_NONE": { "problema": "No hay forma de agendar en línea", "modulo": "A", "pregunta": "¿Cómo agenda hoy un paciente nuevo y quién le contesta?" },
+    "WA_NONE": { "problema": "No tienen WhatsApp publicado", "modulo": "A", "pregunta": "¿Por dónde les escriben hoy los pacientes para pedir informes?" },
+    "WA_NO_LINK": { "problema": "Su WhatsApp no tiene botón directo", "modulo": "A", "pregunta": "¿Cuántos mensajes de WhatsApp reciben al día y quién los contesta?" },
+    "REV_CONTACT_ISSUES": { "problema": "Hay opiniones que dicen que es difícil comunicarse", "modulo": "A", "pregunta": "¿Les pasa que se juntan llamadas o mensajes y no alcanzan a contestar todos?" },
+    "REV_UNANSWERED": { "problema": "Tienen opiniones en Google sin responder", "modulo": "F", "pregunta": "¿Quién se encarga hoy de responder las opiniones en Google?" },
+    "WEB_NONE": { "problema": "No tienen sitio web", "modulo": "D", "pregunta": "¿Cómo los encuentra hoy un paciente nuevo que todavía no los conoce?" },
+    "WEB_SOCIAL_ONLY": { "problema": "Solo tienen redes sociales, sin sitio", "modulo": "D", "pregunta": "¿Qué ve alguien que los busca en Google y no los sigue en redes?" },
+    "WEB_BROKEN": { "problema": "Su sitio tiene errores", "modulo": "D", "pregunta": "¿Sabían que hay partes del sitio que no cargan bien?" },
+    "WEB_NOT_MOBILE": { "problema": "Su sitio no se ve bien en celular", "modulo": "D", "pregunta": "¿La mayoría de sus pacientes los busca desde el celular?" },
+    "WEB_NO_HTTPS": { "problema": "Su sitio aparece como «no seguro»", "modulo": "D", "pregunta": "¿Les han comentado que el navegador marca el sitio como no seguro?" },
+    "WEB_OUTDATED": { "problema": "Su sitio está desactualizado", "modulo": "D", "pregunta": "¿Cuándo fue la última vez que actualizaron la información del sitio?" },
+    "WEB_SLOW": { "problema": "Su sitio carga lento", "modulo": "D", "pregunta": "¿Les llegan pacientes desde el sitio o casi todos por otro lado?" },
+    "WEB_NO_CTA": { "problema": "Su sitio no invita a escribir o agendar", "modulo": "D", "pregunta": "¿Les llegan pacientes desde el sitio o casi todos por otro lado?" },
+    "FORM_BROKEN": { "problema": "El formulario del sitio no funciona", "modulo": "D", "pregunta": "¿Les llegan solicitudes desde el formulario del sitio?" },
+    "ADS_WEAK_LANDING": { "problema": "Sus anuncios llevan a una página débil", "modulo": "D", "pregunta": "¿A dónde llegan las personas que dan clic en sus anuncios y qué pasa después?" },
+    "GBP_INCOMPLETE": { "problema": "Su ficha de Google Maps está incompleta o sin reclamar", "modulo": "REGALO", "pregunta": "¿Alguien del equipo administra su ficha de Google Maps?" },
+    "INFO_INCONSISTENT": { "problema": "Sus datos no coinciden entre sitio, Maps o redes", "modulo": "REGALO", "pregunta": "¿Cuál es el teléfono o correo correcto para que lo corrijan en todos lados?" }
+  },
+  "servicios": {
+    "citas_whatsapp": { "modulo": "A", "pregunta": "¿Qué pasa con quien quiere agendar fuera de horario?" },
+    "agenda_en_linea": { "modulo": "A", "pregunta": "¿Cómo agenda hoy un paciente nuevo y quién le contesta?" },
+    "whatsapp_integracion": { "modulo": "A", "pregunta": "¿Cuántos mensajes de WhatsApp reciben al día y quién los contesta?" },
+    "agente_ia": { "modulo": "C", "pregunta": "¿Qué preguntas les hacen una y otra vez por mensaje?" },
+    "web_conversion": { "modulo": "D", "pregunta": "¿Les llegan pacientes desde el sitio o casi todos por otro lado?" },
+    "sitio_nuevo": { "modulo": "D", "pregunta": "¿Cómo los encuentra hoy un paciente nuevo que todavía no los conoce?" },
+    "rediseno_web": { "modulo": "D", "pregunta": "¿Les llegan pacientes desde el sitio o casi todos por otro lado?" },
+    "seguimiento_comercial": { "modulo": "B", "pregunta": "¿Qué pasa con quien pide informes y no agenda?" },
+    "reputacion": { "modulo": "F", "pregunta": "¿Les piden a sus pacientes que dejen una opinión en Google?" },
+    "seo_local": { "modulo": "REGALO", "pregunta": "¿Alguien del equipo administra su ficha de Google Maps?" },
+    "sistema_interno": { "modulo": "E", "pregunta": "¿Qué tarea les quita más tiempo cada semana?" },
+    "integraciones": { "modulo": "E", "pregunta": "¿Qué sistemas usan hoy y cuáles no se hablan entre sí?" },
+    "automatizacion": { "modulo": "E", "pregunta": "¿Qué tarea les quita más tiempo cada semana?" }
+  }
+}

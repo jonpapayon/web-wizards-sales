@@ -48,6 +48,10 @@ Mientras la regla R-01 de `workflows/approval-rules.md` no esté activa, la env�
 
 ## 5. Frases de baja que van en los mensajes
 
+**El primer contacto no lleva frase de baja ni de rechazo preventiva** (decisión de la persona responsable, 2026-11-14; estilo en `templates/outreach/guia-estilo-v4.md`). Cualquier respuesta que pida no recibir más mensajes se trata como baja de inmediato, según §1–§4.
+
+Las frases siguientes se usan **solo en seguimientos**:
+
 | Canal | Frase canónica |
 |---|---|
 | Email | "Si prefiere no recibir más correos, responda 'baja' y no volveremos a escribirle." |

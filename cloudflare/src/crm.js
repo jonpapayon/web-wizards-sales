@@ -1,6 +1,7 @@
 // Operaciones de escritura del CRM en D1. Equivalentes a scripts/crm_tool.py (mismas reglas, mismo esquema),
 // con la base como segunda barrera (restricciones y triggers). Cada operación es una transacción (batch).
 import { all, first, q, tx, auditStmt, nextId, docStmt } from "./db.js";
+import { validateDiagnosis, validateCapture, diagPath, capturePath } from "./diagnostico.js";
 import { CRMError, nowIso, todayIso, TRANSITIONS, FINALS, AGENT_NAMES, HEADERS, CONTACT_FIELDS, validate, validateRow, checkQualification,
   findDuplicates, suppressedHits, leadKeys, contactDayProblem, normalizeName, domainOf, isGeneric, tzFor, toCell, SCHEMA } from "./rules.js";
 
@@ -90,6 +91,38 @@ export async function updateLead(env, leadId, changes, actor, nota = "", approve
   stmts.push(auditStmt(env, "lead.actualizado", actor, leadId, { antes: before, despues: changes, nota }));
   await tx(env, stmts);
   return { actualizado: leadId, cambios: changes };
+}
+
+// Contacto capturado por una persona en el dashboard o, con soloVacios, por el agente: exige fuente y respeta duplicados y lista de exclusión.
+// Solo completa o corrige; no borra datos. Un campo vacío se deja como está.
+// soloVacios (agente, autorizado por Jonathan el 2026-11-24): solo llena campos vacíos y solo antes de la aprobación humana.
+const AGENT_CONTACT_STATES = new Set(["calificado", "mensaje_borrador", "pendiente_aprobacion"]);
+export async function updateContact(env, leadId, b, actor, { soloVacios = false } = {}) {
+  const v = (k, n) => String(b[k] ?? "").trim().slice(0, n);
+  const L = await getLead(env, leadId);
+  await assertNotBlocked(env, L, "modificar");
+  const email = v("email_publico", 120).toLowerCase(), waRaw = v("whatsapp_publico", 40), fuente = v("fuente_url", 600);
+  if (email && !/^[^@\s;]+@[^@\s;]+\.[^@\s;]+$/.test(email)) throw new CRMError("El correo no es válido.");
+  const wa = mxE164(waRaw);
+  if (waRaw && !wa) throw new CRMError("El WhatsApp debe ser un número mexicano completo (10 dígitos).");
+  const ch = {};
+  if (email && email !== L.email_publico) ch.email_publico = email;
+  if (wa && wa !== L.whatsapp_publico) ch.whatsapp_publico = wa;
+  if (!Object.keys(ch).length) throw new CRMError("Nada que actualizar.");
+  if (!/^https?:\/\/[^\s;]+$/i.test(fuente)) throw new CRMError("Indica la URL pública donde el negocio publica el dato.");
+  if (soloVacios) {
+    if (!AGENT_CONTACT_STATES.has(L.estado_pipeline) || L.aprobacion_estado === "aprobado" || L.fecha_primer_contacto) throw new CRMError("El agente solo captura contacto antes de la aprobación humana.");
+    const llenos = Object.keys(ch).filter((k) => L[k]);
+    if (llenos.length) throw new CRMError(`El agente no puede cambiar un dato existente: ${llenos.join(", ")}.`);
+  }
+  const M = { ...L, ...ch };
+  if (suppressedHits(M, await all(env, "SELECT tipo, valor FROM suppression")).length) throw new CRMError("Ese dato está en la lista de exclusión: no se puede usar.");
+  // solo se comparan los datos nuevos: un lead que ya compartía dominio o teléfono con una sucursal sigue siendo editable
+  const dup = findDuplicates({ email_publico: ch.email_publico, whatsapp_publico: ch.whatsapp_publico }, await all(env, "SELECT * FROM leads"), leadId).exact;
+  if (dup.length) throw new CRMError(`Ese dato ya pertenece a otro prospecto: ${dup.map((d) => d[0]).join(", ")}.`);
+  const fuentes = L.otras_fuentes.split(";").filter(Boolean);
+  if (fuente !== L.fuente_url && !fuentes.includes(fuente)) ch.otras_fuentes = [...fuentes, fuente].join(";");
+  return updateLead(env, leadId, ch, actor, `Contacto capturado (${Object.keys(ch).filter((k) => k !== "otras_fuentes").join(", ")}). Fuente: ${fuente}`);
 }
 
 export async function suppressLead(env, leadId, motivo, fuente, actor) {
@@ -343,5 +376,22 @@ export async function saveDraft(env, leadId, content, actor) {
   await getLead(env, leadId);
   const path = `data/outreach/${leadId}-inicial.md`;
   await tx(env, [await docStmt(env, path, "borrador", leadId, String(content).slice(0, 50000), actor), auditStmt(env, "borrador.guardado", actor, leadId, { path })]);
+  return { guardado: path };
+}
+
+// Diagnóstico visual (src/diagnostico.js): JSON validado + capturas como data URI. Versionado como todo documento.
+export async function saveDiagnosis(env, leadId, content, actor) {
+  await getLead(env, leadId);
+  const d = validateDiagnosis(content);
+  const path = diagPath(leadId);
+  await tx(env, [await docStmt(env, path, "reporte", leadId, JSON.stringify(d, null, 2), actor), auditStmt(env, "diagnostico.guardado", actor, leadId, { path, hallazgos: d.hallazgos.length })]);
+  return { guardado: path, capturas: d.hallazgos.filter((h) => h.captura).map((h) => h.captura.archivo) };
+}
+
+export async function saveCapture(env, leadId, archivo, content, actor) {
+  await getLead(env, leadId);
+  const data = validateCapture(archivo, content);
+  const path = capturePath(leadId, archivo);
+  await tx(env, [await docStmt(env, path, "captura", leadId, data, actor), auditStmt(env, "captura.guardada", actor, leadId, { path, bytes: data.length })]);
   return { guardado: path };
 }

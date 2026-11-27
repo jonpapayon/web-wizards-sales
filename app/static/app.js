@@ -198,11 +198,20 @@ async function moveLead(L, to, after) {
 }
 async function editNext(L, after) {
   const r = await modal({ title: "Próxima acción", text: `${L.nombre_negocio}: qué sigue y cuándo. Evita contactos olvidados.`,
-    fields: [{ name: "proxima_accion", label: "Próxima acción concreta", required: true, value: L.proxima_accion || "", placeholder: "Ej. Enviar propuesta con alcance de recordatorios" },
-      { name: "fecha", label: "Fecha (día hábil)", type: "date", required: true, value: L.proximo_seguimiento || "" },
+    fields: [{ name: "proxima_accion", label: "Próxima acción concreta", required: true, value: plainAction(L.proxima_accion), placeholder: "Ej. Enviar propuesta con alcance de recordatorios" },
+      { name: "fecha", label: "Nueva fecha (día hábil)", type: "date", required: true, value: L.proximo_seguimiento || addBizDays(todayStr(), 3) },
       { name: "nota", label: "Nota (opcional)", type: "textarea" }], confirm: "Guardar" });
   if (!r) return;
   try { await api(`/api/leads/${L.lead_id}/next`, { proxima_accion: r.proxima_accion, proximo_seguimiento: r.fecha, nota: r.nota }); toast("Próxima acción guardada.", "ok"); after(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+async function editContact(L, after) {
+  const r = await modal({ title: "Editar contacto", text: `${L.nombre_negocio}: solo datos que el propio negocio publica. Lo que dejes vacío no cambia.`,
+    fields: [{ name: "email_publico", label: "Correo publicado", type: "email", value: L.email_publico || "" },
+      { name: "whatsapp_publico", label: "WhatsApp publicado (10 dígitos)", type: "tel", value: L.whatsapp_publico || "" },
+      { name: "fuente_url", label: "¿Dónde lo publica? (URL)", type: "url", required: true, placeholder: "https://…" }], confirm: "Guardar" });
+  if (!r) return;
+  try { await api(`/api/leads/${L.lead_id}/contact`, r); toast("Contacto guardado y auditado.", "ok"); after(); }
   catch (e) { toast(e.message, "bad"); }
 }
 async function approveLead(L, after) {
@@ -263,7 +272,58 @@ async function openWhatsApp(L, b) {
     checks: ["Revisé la verificación previa y confirmé que este número es el WhatsApp que publica el negocio."] });
   if (!ok) return;
   const a = h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }); document.body.append(a); a.click(); a.remove();
-  toast("WhatsApp abierto con el mensaje escrito. Cuando lo envíes, regresa y presiona «Marcar como enviado».", "ok");
+  toast("WhatsApp abierto con el mensaje escrito. Cuando lo envíes, regresa y presiona «Ya lo envié».", "ok");
+}
+// «Enviar diagnóstico» (R-entrega_diagnostico en templates/outreach/response-playbook.md): cuando el lead aceptó el diagnóstico
+// del primer contacto. Arma el texto desde «Auditoría a enviar si acepta» (copia del §10.6 del dossier); la persona lo edita,
+// lo envía desde su WhatsApp o correo y lo registra como seguimiento «Diagnóstico enviado». El CRM no envía nada.
+const DIAG_STATES = ["en_conversacion", "interesado"];
+function diagnosisSource(d) {
+  const b = (d.borradores || []).find((x) => (x.auditoria || "").trim());
+  if (b) return b.auditoria;
+  const t = d.dossier || ""; const m = t.match(/^###\s*10\.6[^\n]*\n/m);
+  if (!m) return "";
+  const rest = t.slice(m.index + m[0].length); const end = rest.search(/^#{2,3}\s/m);
+  return end >= 0 ? rest.slice(0, end) : rest;
+}
+function diagnosisText(L, raw, canal) {
+  const wa = canal === "whatsapp";
+  const lines = String(raw || "").split("\n")
+    .filter((l) => !/^\s*(>|#|\|)/.test(l))                                  // notas de plantilla, títulos y tablas internas
+    .map((l) => {
+      let t = l.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, wa ? "$1" : "$1 ($2)");
+      if (wa) t = t.replace(/\s*\((https?:\/\/[^)\s]+)\)/g, "");
+      t = t.replace(/\*\*([^*]+)\*\*/g, wa ? "*$1*" : "$1");
+      const top = /^[-*]\s+/.test(t);
+      t = t.replace(/^\s*[-*]\s+/, "").trimEnd();
+      if (/^\*?Lo que ya hacen bien/i.test(t)) t = `✅ ${t}`;
+      return top && t ? `\n${t}` : t;
+    });
+  const body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const n = L.nombre_negocio || "su negocio";
+  return `¡Gracias! Aquí va el diagnóstico de ${n}:\n\n${body}\n\nSi le sirve, en 10 minutos le muestro cómo se vería la #1 en ${n}. ¿Le acomoda esta semana?`;
+}
+const canSendDiagnosis = (L, d) => DIAG_STATES.includes(L?.estado_pipeline) && !!diagnosisSource(d).trim();
+async function sendDiagnosis(L, d, after) {
+  if (!canSendDiagnosis(L, d)) return toast("El diagnóstico se envía cuando el lead está en conversación y tiene la sección «Auditoría a enviar si acepta».", "bad");
+  const num = waNumber(L.whatsapp_publico);
+  const canal = num ? "whatsapp" : "email";
+  const r = await modal({ title: "Enviar diagnóstico",
+    text: (num ? `Se abrirá WhatsApp (+${num}) con este texto. Tú lo revisas y presionas Enviar; el CRM no envía nada.`
+               : `Este lead no tiene un WhatsApp publicado completo: copia el texto y envíalo por correo (asunto «Diagnóstico de ${L.nombre_negocio || ""}»).`)
+      + "\n\nEdita el saludo si sabes el nombre. Solo HECHOS; las hipótesis van como pregunta. Sin precios, plazos ni promesas.",
+    fields: [{ name: "texto", label: "Diagnóstico", type: "textarea", required: true, value: diagnosisText(L, diagnosisSource(d), canal) }],
+    checks: ["Confirmé en el navegador cada evidencia de confianza media o baja, y el lead aceptó recibir el diagnóstico."],
+    confirm: num ? "Abrir WhatsApp" : "Copiar texto" });
+  if (!r) return;
+  if (num && r.texto.length > 900) toast(`El texto tiene ${r.texto.length} caracteres; la guía sugiere ≤ 900 en WhatsApp.`, "bad");
+  if (num) { const a = h("a", { href: waLink(L.whatsapp_publico, r.texto), target: "_blank", rel: "noopener noreferrer" }); document.body.append(a); a.click(); a.remove(); }
+  else await copyText(r.texto, "Diagnóstico copiado. Pégalo en tu correo.");
+  const done = await modal({ title: "¿Ya lo enviaste?", text: "Cuando lo hayas enviado, regístralo para que quede en el historial como seguimiento «Diagnóstico enviado».", confirm: "Ya lo envié, registrar" });
+  if (!done) return toast("No se registró el envío. Puedes hacerlo después con «Registrar interacción».", "ok");
+  if (!isWorker() && !who() && !(await askName())) return;
+  try { await api(`/api/leads/${L.lead_id}/interaction`, { direccion: "saliente", tipo: "seguimiento", canal, resumen: "Diagnóstico enviado" }); toast("Envío del diagnóstico registrado.", "ok"); after(); }
+  catch (e) { toast(e.message, "bad"); }
 }
 async function copyText(text, okMsg = "Copiado.") {
   try { await navigator.clipboard.writeText(text); toast(okMsg, "ok"); } catch { toast("No se pudo copiar automáticamente; selecciona el texto.", "bad"); }
@@ -386,13 +446,58 @@ function hbar(label, n, total) {
 }
 
 // Etiquetas legibles para códigos del esquema (el código queda como dato secundario en el title).
-const SENAL = { WEB_NONE: "Sin sitio web", WEB_SOCIAL_ONLY: "Solo redes sociales", WEB_BROKEN: "Sitio con errores", WEB_NOT_MOBILE: "Sitio no apto para celular", WEB_NO_HTTPS: "Sitio sin HTTPS",
-  WEB_OUTDATED: "Sitio desactualizado", WEB_SLOW: "Sitio lento", WEB_NO_CTA: "Sitio sin llamada a la acción", BOOK_NONE: "Sin agenda en línea", BOOK_PHONE_ONLY: "Citas solo por teléfono",
-  WA_NO_LINK: "WhatsApp sin enlace directo", WA_NONE: "Sin WhatsApp", FORM_BROKEN: "Formulario roto", REV_CONTACT_ISSUES: "Reseñas: problemas de contacto", REV_UNANSWERED: "Reseñas sin respuesta",
-  GBP_INCOMPLETE: "Perfil de Google incompleto", INFO_INCONSISTENT: "Datos inconsistentes", ADS_WEAK_LANDING: "Anuncios a perfil o sitio débil", GROWTH_SIGNAL: "Señal de crecimiento" };
+const SENAL = { WEB_NONE: "Sin sitio web", WEB_SOCIAL_ONLY: "Solo tiene redes sociales", WEB_BROKEN: "Sitio roto o con error", WEB_NOT_MOBILE: "Su sitio no se ve bien en celular", WEB_NO_HTTPS: "Sitio sin candado de seguridad (HTTPS)",
+  WEB_OUTDATED: "Sitio viejo, sin actualizar", WEB_SLOW: "Sitio lento", WEB_NO_CTA: "Su sitio no invita a agendar ni a escribir", BOOK_NONE: "No se puede agendar en línea", BOOK_PHONE_ONLY: "Citas solo por teléfono",
+  WA_NO_LINK: "WhatsApp sin botón directo", WA_NONE: "Sin WhatsApp", FORM_BROKEN: "Formulario de contacto roto", REV_CONTACT_ISSUES: "Reseñas que se quejan de que no contestan", REV_UNANSWERED: "Reseñas sin responder",
+  GBP_INCOMPLETE: "Perfil de Google incompleto", INFO_INCONSISTENT: "Datos que no coinciden entre fuentes", ADS_WEAK_LANDING: "Anuncia pero su página no convierte", GROWTH_SIGNAL: "Está creciendo (nueva sucursal o contratando)" };
 const SERVICIO = { citas_whatsapp: "Citas por WhatsApp", seguimiento_comercial: "Seguimiento comercial", agente_ia: "Agente de IA", web_conversion: "Web que convierte", sistema_interno: "Sistema interno",
   reputacion: "Reputación", integraciones: "Integraciones", sitio_nuevo: "Sitio nuevo", rediseno_web: "Rediseño web", whatsapp_integracion: "Integración de WhatsApp", agenda_en_linea: "Agenda en línea",
   automatizacion: "Automatización", seo_local: "SEO local" };
+// Oportunidades de venta (uso interno): problema detectado → qué venderle, precio de lanzamiento y pregunta para confirmarlo.
+// Catálogo en config/oportunidades.json (precios de templates/propuestas/guia-precios.md); llega en el detalle del lead, nunca en archivos estáticos.
+const OPP_ORDEN = ["A", "F", "B", "D", "C", "E", "REGALO"];
+function oportunidades(L, cat) {
+  if (!cat) return [];
+  const items = [], vistos = new Set();
+  (L.senales_oportunidad || "").split(";").filter(Boolean).forEach((sg) => {
+    const o = cat.senales?.[sg]; if (!o || !cat.modulos[o.modulo]) return;
+    items.push({ ...o, origen: "Detectado al investigar" }); vistos.add(o.modulo);
+  });
+  (L.servicio_recomendado || "").split(";").filter(Boolean).forEach((sv) => {
+    const o = cat.servicios?.[sv]; if (!o || !cat.modulos[o.modulo] || vistos.has(o.modulo)) return;
+    items.push({ ...o, problema: `Servicio recomendado en la calificación: ${SERVICIO[sv] || sv}`, origen: "Recomendado al calificar" }); vistos.add(o.modulo);
+  });
+  return items.sort((a, b) => OPP_ORDEN.indexOf(a.modulo) - OPP_ORDEN.indexOf(b.modulo));
+}
+function precioModulo(m) {
+  if (m.implementacion === null) return "Por cotizar";
+  if (!m.implementacion && !m.mensual) return "Gratis";
+  return `${money(m.implementacion)}${m.mensual ? ` + ${money(m.mensual)}/mes` : ""}`;
+}
+function oppCard(L, cat) {
+  const items = oportunidades(L, cat);
+  if (!cat) return null;
+  const mods = [...new Set(items.map((i) => i.modulo))].map((k) => cat.modulos[k]);
+  const impl = mods.reduce((t, m) => t + (m.implementacion || 0), 0), mens = mods.reduce((t, m) => t + (m.mensual || 0), 0);
+  const cotizar = mods.some((m) => m.implementacion === null);
+  return h("div", { class: "card opp-card" },
+    h("div", { class: "card-head" }, h("h3", {}, "Oportunidades de venta"),
+      impl || mens ? h("span", { class: "opp-total" }, `Valor posible: ${money(impl)}${mens ? ` + ${money(mens)}/mes` : ""}${cotizar ? " + por cotizar" : ""}`) : null),
+    items.length ? h("ul", { class: "opp-list" }, items.map((i) => { const m = cat.modulos[i.modulo]; return h("li", { class: `opp-item${i.modulo === "REGALO" ? " gift" : ""}` },
+      h("div", { class: "opp-problem" }, h("span", { class: "opp-label" }, "Problema"), i.problema, h("span", { class: "faint opp-origin" }, ` · ${i.origen}`)),
+      h("div", { class: "opp-sell" }, h("span", { class: "opp-label" }, "Le puedes vender"), h("strong", {}, m.nombre), h("span", { class: "opp-price" }, precioModulo(m)), h("div", { class: "muted" }, m.que_es)),
+      h("div", { class: "opp-ask" }, h("span", { class: "opp-label" }, "Pregúntale"), `«${i.pregunta}»`)); }))
+      : h("p", { class: "muted" }, "Sin problemas detectados todavía. Cuando el cliente te cuente uno, regístralo en las notas o pide a Claude que agregue la señal."),
+    h("p", { class: "faint opp-note" }, "Precios de lanzamiento, uso interno: no van en mensajes. Si «es caro», se quita alcance, no se baja el precio."));
+}
+// Campos del CRM en palabras (para «buscado y no publicado» / «aún no consultado»).
+const CAMPO = { instagram_url: "Instagram", facebook_url: "Facebook", email_publico: "Correo", whatsapp_publico: "WhatsApp", telefono_publico: "Teléfono", sitio_web: "Sitio web",
+  google_maps_url: "Google Maps", google_place_id: "Google Maps", decisor_nombre: "Nombre de quien decide", decisor_cargo: "Cargo de quien decide", num_resenas: "Número de reseñas",
+  calificacion_google: "Calificación en Google", direccion: "Dirección", tomador_decision: "Quién decide", resenas: "Reseñas", anuncios: "Anuncios", horario: "Horario" };
+const INT_TIPO = { respuesta_lead: "Respondió", mensaje_inicial: "Primer mensaje enviado", seguimiento: "Seguimiento enviado", llamada: "Llamada", opt_out: "Pidió la baja", aprobacion: "Mensaje aprobado",
+  nota: "Nota", reunion: "Reunión", cambio_estado: "Cambio de etapa" };
+const APROB = { aprobado: "Aprobado", pendiente: "Por aprobar", no_aplica: "Aún sin mensaje", cambios_solicitados: "Pediste cambios", rechazado: "Rechazado" };
+const notConsulted = (L) => (String(L.notas || "").match(/no disponibles?[^.;|]*/gi) || []).map((x) => x.replace(/^no disponibles?:?\s*/i, "").trim()).filter(Boolean);
 const senalChip = (x) => h("span", { class: "badge accent", title: x }, SENAL[x] || x);
 const CONTACT_STATES = new Set(["contactado", "en_conversacion"]), DEAL_STATES = new Set(["interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion"]);
 const daysSince = (iso) => { const t = Date.parse(iso || ""); return Number.isFinite(t) ? Math.max(0, Math.floor((Date.now() - t) / 864e5)) : null; };
@@ -409,11 +514,13 @@ views.prospectos = async (v, param, qp) => {
     ["preparar", "Calificados sin mensaje", (L) => ["calificado", "mensaje_borrador"].includes(L.estado_pipeline) && ["A", "B"].includes(L.clasificacion)],
     ["contacto", "En contacto", (L) => CONTACT_STATES.has(L.estado_pipeline)],
     ["oportunidad", "Oportunidades", (L) => DEAL_STATES.has(L.estado_pipeline)],
+    ["diag", "Con diagnóstico", (L) => !!L.diag_estado],
     ["sin_accion", "Sin próxima acción", (L) => NEEDS_DATE.has(L.estado_pipeline) && !L.proximo_seguimiento],
     ["cerrados", "Cerrados", (L) => FINALS.includes(L.estado_pipeline)],
   ];
   const g = (k, d = "") => qp?.get?.(k) || d;
-  const f = { vista: g("vista", "todos"), q: g("q"), nicho: g("nicho"), clase: g("clase"), estado: g("estado"), ciudad: g("ciudad") };
+  const f = { vista: g("vista", "todos"), q: g("q"), nicho: g("nicho"), clase: g("clase"), estado: g("estado"), ciudad: g("ciudad"), ids: g("ids"), titulo: g("titulo") };
+  const idSet = () => new Set(f.ids.split(",").filter(Boolean)); const idNote = h("div");
   const [sk, sd] = g("orden", "puntaje_total:-1").split(":"); let sort = { k: sk, dir: +sd || -1 };
   const uniq = (k) => [...new Set(leads.map((L) => L[k]).filter(Boolean))].sort();
   const sync = () => { const p = new URLSearchParams(Object.entries({ ...f, orden: `${sort.k}:${sort.dir}` }).filter(([k, x]) => x && !(k === "vista" && x === "todos") && !(k === "orden" && x === "puntaje_total:-1")));
@@ -434,7 +541,10 @@ views.prospectos = async (v, param, qp) => {
     const q = norm(f.q.trim()), qd = f.q.replace(/\D/g, "");
     const base = leads.filter((L) => (!q || norm([L.lead_id, L.nombre_negocio, L.ciudad, L.telefono_publico, L.whatsapp_publico, L.email_publico, L.sitio_web].join(" ")).includes(q)
         || (qd.length >= 4 && [L.telefono_publico, L.whatsapp_publico].join(" ").replace(/\D/g, "").includes(qd)))
-      && (!f.nicho || L.nicho === f.nicho) && (!f.clase || L.clasificacion === f.clase) && (!f.estado || L.estado_pipeline === f.estado) && (!f.ciudad || L.ciudad === f.ciudad));
+      && (!f.nicho || L.nicho === f.nicho) && (!f.clase || L.clasificacion === f.clase) && (!f.estado || L.estado_pipeline === f.estado) && (!f.ciudad || L.ciudad === f.ciudad)
+      && (!f.ids || idSet().has(L.lead_id)));
+    idNote.replaceChildren(f.ids ? h("div", { class: "notice" }, h("strong", {}, `Mostrando: ${f.titulo || "selección"} `), `(${base.length}). `,
+      h("button", { class: "btn sm ghost", onclick: () => { f.ids = ""; f.titulo = ""; draw(); } }, "Quitar este filtro")) : "");
     const test = (QUICK.find((x) => x[0] === f.vista) || QUICK[0])[2];
     const list = base.filter(test).sort((a, b) => { const x = a[sort.k], y = b[sort.k]; const n = sort.k === "puntaje_total"; return (n ? (+x - +y) : String(x || "").localeCompare(String(y || ""))) * sort.dir; });
     chips.replaceChildren(...QUICK.map(([k, label, fn]) => { const n = base.filter(fn).length; if (!n && k !== "todos" && k !== f.vista) return null;
@@ -443,16 +553,16 @@ views.prospectos = async (v, param, qp) => {
       inds[k].textContent = on ? (sort.dir > 0 ? " ↑" : " ↓") : ""; });
     countEl.textContent = list.length === leads.length ? `${leads.length} prospectos` : `${list.length} de ${leads.length}`;
     body.replaceChildren(...(list.length ? list.map((L) => h("tr", { onclick: () => (location.hash = `#/prospectos/${L.lead_id}`), tabindex: "0", onkeydown: (e) => e.key === "Enter" && (location.hash = `#/prospectos/${L.lead_id}`) },
-      h("td", { class: "biz" }, h("strong", {}, L.nombre_negocio), h("small", {}, NICHO[L.nicho] || L.nicho)),
+      h("td", { class: "biz" }, h("strong", {}, L.nombre_negocio), h("small", {}, NICHO[L.nicho] || L.nicho, L.diag_estado ? h("span", { class: `badge diag-${L.diag_estado}` }, DIAG_LABEL[L.diag_estado]) : null)),
       h("td", {}, badgeClass(L.clasificacion)), h("td", { class: "num" }, L.puntaje_total), h("td", { class: "nowrap" }, stateEl(L.estado_pipeline)),
       h("td", { class: "nowrap" }, L.ciudad),
       h("td", { class: "hide-sm contact" }, L.whatsapp_publico ? h("span", {}, h("b", {}, "WA "), L.whatsapp_publico) : null,
         L.telefono_publico && L.telefono_publico !== L.whatsapp_publico ? h("span", {}, h("b", {}, "Tel "), L.telefono_publico) : null,
         !L.whatsapp_publico && !L.telefono_publico ? h("span", { class: "faint" }, L.email_publico || "—") : null),
       h("td", { class: "hide-lg site" }, L.sitio_web ? h("a", { href: L.sitio_web, target: "_blank", rel: "noopener noreferrer", onclick: (e) => e.stopPropagation() }, L.sitio_web.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")) : h("span", { class: "faint" }, "sin sitio")),
-      h("td", { class: "hide-md muted next" }, L.proxima_accion || h("span", { class: "faint" }, "—")), h("td", { class: "hide-lg mono nowrap faint" }, L.lead_id)))
+      h("td", { class: "hide-md muted next" }, L.proximo_seguimiento ? `${plainAction(L.proxima_accion)} · ${relDate(L.proximo_seguimiento)}` : plainAction(L.proxima_accion) || h("span", { class: "faint" }, "—")), h("td", { class: "hide-lg mono nowrap faint" }, L.lead_id)))
       : [h("tr", {}, h("td", { colspan: cols.length }, emptyState("Ningún prospecto coincide", "Prueba con otra búsqueda, otra vista o quita algún filtro.",
-          h("button", { class: "btn", onclick: () => { Object.assign(f, { vista: "todos", q: "", nicho: "", clase: "", estado: "", ciudad: "" }); replaceHash("#/prospectos"); route(); } }, "Quitar filtros"))))]));
+          h("button", { class: "btn", onclick: () => { Object.assign(f, { vista: "todos", q: "", nicho: "", clase: "", estado: "", ciudad: "", ids: "", titulo: "" }); replaceHash("#/prospectos"); route(); } }, "Quitar filtros"))))]));
     sync(); LEAD_NAV = { ids: list.map((L) => L.lead_id), back: LAST_ROUTE };
   }
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Prospectos"), h("p", {}, `${leads.length} registrados en el CRM.`)),
@@ -462,7 +572,7 @@ views.prospectos = async (v, param, qp) => {
         h("details", { class: "menu" }, h("summary", { class: "btn" }, "Más"),
           h("div", { class: "menu-list" }, h("button", { class: "menu-item", onclick: () => downloadTemplate() }, "Descargar plantilla CSV"),
             h("a", { class: "menu-item", href: "/api/export/leads.csv", download: "leads.csv" }, "Exportar prospectos (CSV)"))))),
-    chips,
+    idNote, chips,
     h("div", { class: "toolbar" }, search,
       sel("nicho", "Nicho", uniq("nicho"), (x) => NICHO[x] || x), sel("clase", "Clase", ["A", "B", "C", "descartado"]),
       sel("estado", "Estado", uniq("estado_pipeline"), (x) => STATE_LABEL[x] || x), sel("ciudad", "Ciudad", uniq("ciudad")), countEl),
@@ -482,7 +592,8 @@ function primaryAction(L, reload) {
 async function leadDetail(v, id) {
   const d = await api(`/api/leads/${id}`); const L = d.lead;
   const reload = () => route();
-  const tabs = ["Resumen", "Investigación", "Mensajes", "Historial"]; let tab = "Resumen";
+  const audit = auditSection(d.dossier);
+  const tabs = ["Resumen", "Auditoría", "Investigación", "Mensajes", "Historial"]; let tab = "Resumen";
   const pane = h("div");
   const tabBar = h("div", { class: "tabs", role: "tablist" }, tabs.map((t) => h("button", { role: "tab", "aria-selected": String(t === tab), class: t === tab ? "active" : "",
     onclick: (e) => { tab = t; [...tabBar.children].forEach((b) => { const on = b === e.currentTarget; b.classList.toggle("active", on); b.setAttribute("aria-selected", String(on)); }); drawTab(); } },
@@ -493,7 +604,7 @@ async function leadDetail(v, id) {
     const venc = L.proximo_seguimiento && L.proximo_seguimiento < todayStr();
     return h("div", { class: `next-box ${!L.proxima_accion && NEEDS_DATE.has(L.estado_pipeline) ? "missing" : venc ? "late" : ""}` },
       h("div", {}, h("div", { class: "next-label" }, "Próxima acción"),
-        h("div", { class: "next-text" }, L.proxima_accion || d.proxima_accion || "Sin definir", L.proximo_seguimiento ? h("span", { class: venc ? "bad-text" : "muted" }, ` · ${L.proximo_seguimiento}${venc ? " (vencida)" : ""}`) : null)),
+        h("div", { class: "next-text" }, L.proxima_accion || d.proxima_accion || "Sin definir", L.proximo_seguimiento ? h("span", { class: venc ? "bad-text" : "muted" }, ` · ${venc ? dueText(L.proximo_seguimiento) : relDate(L.proximo_seguimiento)}`) : null)),
       h("button", { class: "btn sm", onclick: () => editNext(L, reload) }, L.proxima_accion ? "Cambiar" : "Definir"));
   };
   function drawTab() {
@@ -501,23 +612,30 @@ async function leadDetail(v, id) {
     if (tab === "Resumen") pane.append(
       h("div", { class: "card summary-top" }, h("div", { class: "summary-contact" }, h("h3", {}, "Contacto"), contactChips(L) || h("span", { class: "faint" }, "Sin teléfono, WhatsApp ni correo publicado."),
         L.sitio_web ? h("a", { class: "site-link", href: L.sitio_web, target: "_blank", rel: "noopener noreferrer" }, L.sitio_web.replace(/^https?:\/\/(www\.)?/, "")) : null), nextBox()),
+      diagCard(L, d, reload),
+      researchBox(L, d),
+      oppCard(L, d.catalogo_oportunidades),
       h("div", { class: "grid cols-2", style: "margin-top:16px" },
         h("div", { class: "card" }, h("h3", {}, "Datos verificados"), kv([["Negocio", L.nombre_negocio], ["Nicho", NICHO[L.nicho] || L.nicho], ["Ciudad", `${L.ciudad}, ${L.estado_mx}`], ["Dirección", L.direccion],
           ["Sitio web", L.sitio_web ? h("a", { href: L.sitio_web, target: "_blank", rel: "noopener noreferrer" }, L.sitio_web) : ""], ["Teléfono", L.telefono_publico], ["WhatsApp", L.whatsapp_publico], ["Email", L.email_publico],
-          ["Fuente", h("span", {}, `${L.fuente} · `, h("a", { href: L.fuente_url, target: "_blank", rel: "noopener noreferrer" }, "ver"), ` · ${L.fecha_fuente}`)], ["Notas", L.notas || h("span", { class: "faint" }, "Sin notas")]])),
+          ["Fuente", h("span", {}, `${L.fuente} · `, h("a", { href: L.fuente_url, target: "_blank", rel: "noopener noreferrer" }, "ver"), ` · ${L.fecha_fuente}`)], ["Notas", L.notas ? humanize(L.notas) : h("span", { class: "faint" }, "Sin notas")]])),
         h("div", { class: "card" }, h("h3", {}, "Calificación"), kv([["Puntaje", scoreLine(L)],
-          ["Clase", badgeClass(L.clasificacion)], ["Motivo", L.motivo_clasificacion], ["Señales", h("div", { class: "chip-wrap" }, (L.senales_oportunidad || "").split(";").filter(Boolean).map(senalChip))],
+          ["Clase", badgeClass(L.clasificacion)], ["Motivo", humanize(L.motivo_clasificacion)], ["Señales", h("div", { class: "chip-wrap" }, (L.senales_oportunidad || "").split(";").filter(Boolean).map(senalChip))],
           ["Servicio propuesto", (L.servicio_recomendado || "").split(";").filter(Boolean).map((x) => SERVICIO[x] || x).join(", ")], ["Canal preferido", CANAL[L.canal_preferido] || L.canal_preferido],
-          ["Aprobación", L.aprobacion_estado + (L.aprobado_por ? ` · ${L.aprobado_por}` : "")]]))),
+          ["Aprobación", (APROB[L.aprobacion_estado] || L.aprobacion_estado) + (L.aprobado_por ? ` · ${L.aprobado_por}` : "")]]))),
       h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Seguimiento comercial"), kv([
         ["Demostración", L.fecha_demo || h("span", { class: "faint" }, "Sin registrar")],
         ["Propuesta", L.fecha_propuesta ? [L.fecha_propuesta, L.monto_implementacion ? ` · implementación $${L.monto_implementacion}` : "", L.monto_mensual ? ` · mensual $${L.monto_mensual}` : ""].join("") : h("span", { class: "faint" }, "Sin registrar")],
         ["Motivo de pérdida", L.motivo_perdida ? MOTIVO[L.motivo_perdida] || L.motivo_perdida : undefined]])));
+    if (tab === "Auditoría") pane.append(audit
+      ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Auditoría comercial"), h("span", { class: "faint" }, "HECHO = evidencia directa · HIPÓTESIS = por confirmar · NO VERIFICABLE = sin información")),
+          diagnosisNotice(L, d), auditView(audit))
+      : h("div", { class: "card" }, emptyState("Sin auditoría todavía", "Este prospecto se investigó antes del sistema de auditorías. Pide en Claude Code: «haz la auditoría de " + L.lead_id + "».")));
     if (tab === "Investigación") pane.append(evidenceCard(d.evidencia, L), h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "Dossier"), d.dossier ? md(d.dossier) : emptyState("Sin dossier", "Este prospecto no tiene dossier de investigación.")));
     if (tab === "Mensajes") pane.append(d.borradores.length ? h("div", { class: "stack" }, d.borradores.map((b) => draftCard(b, L, reload, true))) : h("div", { class: "card" }, emptyState("Sin borradores", "Claude prepara mensajes solo para leads A y B.")));
     if (tab === "Historial") pane.append(h("div", { class: "grid cols-2" },
-      h("div", { class: "card" }, h("h3", {}, "Interacciones"), d.interacciones.length ? h("ul", { class: "timeline" }, d.interacciones.slice().reverse().map((i) => h("li", {}, h("div", {}, `${i.tipo} · ${i.resumen}`), h("div", { class: "when" }, `${fmtDT(i.fecha_hora)} · ${CANAL[i.canal] || i.canal} · ${i.registrado_por}`)))) : emptyState("Sin interacciones", "Aquí aparecen envíos, respuestas, llamadas y notas.")),
-      h("div", { class: "card" }, h("h3", {}, "Auditoría"), d.auditoria.length ? h("ul", { class: "timeline" }, d.auditoria.slice().reverse().map((e) => h("li", {}, h("div", {}, e.evento), h("div", { class: "when" }, `${fmtDT(e.ts)} · ${e.actor}`)))) : emptyState("Sin eventos", "Cada cambio queda registrado aquí."))));
+      h("div", { class: "card" }, h("h3", {}, "Interacciones"), d.interacciones.length ? h("ul", { class: "timeline" }, d.interacciones.slice().reverse().map((i) => h("li", {}, h("div", {}, h("strong", {}, INT_TIPO[i.tipo] || i.tipo), ` · ${humanize(i.resumen)}`), h("div", { class: "when" }, `${relDate(i.fecha_hora)} · ${fmtDT(i.fecha_hora)} · ${CANAL[i.canal] || i.canal} · ${i.registrado_por}`)))) : emptyState("Sin interacciones", "Aquí aparecen envíos, respuestas, llamadas y notas.")),
+      h("div", { class: "card" }, h("h3", {}, "Auditoría"), d.auditoria.length ? h("ul", { class: "timeline" }, d.auditoria.slice().reverse().map((e) => h("li", {}, h("div", {}, EVENTO[e.evento] || e.evento), h("div", { class: "when" }, `${relDate(e.ts)} · ${fmtDT(e.ts)} · ${e.actor}`)))) : emptyState("Sin eventos", "Cada cambio queda registrado aquí."))));
   }
   const nav = LEAD_NAV && LEAD_NAV.ids.includes(id) ? LEAD_NAV : null;
   const idx = nav ? nav.ids.indexOf(id) : -1;
@@ -525,11 +643,14 @@ async function leadDetail(v, id) {
   const actions = d.bloqueado ? h("div", { class: "notice bad" }, "Dado de baja / no contactar. El sistema impide cualquier cambio o reactivación.")
     : h("div", { class: "row lead-actions" }, primaryAction(L, reload),
       (() => { const wb = d.borradores.find((b) => !(b.meta?.estado || "").startsWith("no_elegible")); return sendableDraft(L, wb) ? h("button", { class: "btn", onclick: () => openWhatsApp(L, wb) }, "Abrir en WhatsApp") : null; })(),
+      canSendDiagnosis(L, d) ? h("button", { class: "btn", onclick: () => sendDiagnosis(L, d, reload) }, "Enviar diagnóstico") : null,
+      d.diagnostico ? h("a", { class: "btn", href: d.diagnostico.url, target: "_blank", rel: "noopener", title: "Abre el diagnóstico en otra pestaña; ahí está el botón «Descargar PDF»" }, "Diagnóstico (PDF)") : null,
       transitionSelect(L, d.transiciones, reload),
       h("details", { class: "menu" }, h("summary", { class: "btn" }, "Más acciones"),
         h("div", { class: "menu-list" },
           L.estado_pipeline === "pendiente_aprobacion" ? [h("button", { class: "menu-item", onclick: () => approveLead(L, reload) }, "Aprobar para uso humano"), h("button", { class: "menu-item", onclick: () => requestChanges(L, reload) }, "Pedir cambios")] : null,
           FINALS.includes(L.estado_pipeline) ? null : h("button", { class: "menu-item", onclick: () => editNext(L, reload) }, "Próxima acción"),
+          h("button", { class: "menu-item", onclick: () => editContact(L, reload) }, "Editar contacto"),
           h("button", { class: "menu-item", onclick: () => logInteraction(L, reload) }, "Registrar interacción"),
           h("div", { class: "menu-sep" }),
           h("button", { class: "menu-item danger", onclick: () => optOut(L, reload) }, "Registrar baja"))));
@@ -544,85 +665,273 @@ async function leadDetail(v, id) {
   drawTab();
 }
 
-function confBadge(c) { const m = { alta: "ok", media: "warn", baja: "bad" }; return h("span", { class: `badge ${m[c || "media"]}` }, `confianza ${c || "media"}`); }
+// Diagnóstico en PDF: estado (listo → enviado → contestó) y la acción que toca, grande y arriba en la ficha.
+function diagState(L, d) {
+  const ints = d.interacciones || [];
+  const sent = ints.filter((i) => i.direccion === "saliente" && String(i.resumen || "").startsWith("Diagnóstico enviado")).map((i) => i.fecha_hora).sort().pop();
+  if (sent) return { k: ints.some((i) => i.tipo === "respuesta_lead" && i.fecha_hora > sent) ? "contestado" : "enviado", sent };
+  return { k: d.diagnostico ? "listo" : "falta" };
+}
+const DIAG_LABEL = { listo: "Diagnóstico listo", enviado: "Diagnóstico enviado", contestado: "Contestó al diagnóstico" };
+function diagCard(L, d, reload) {
+  const st = diagState(L, d);
+  if (!d.diagnostico && st.k === "falta" && !CONTACT_STATES.has(L.estado_pipeline) && !DEAL_STATES.has(L.estado_pipeline)) return "";  // pane.append(null) escribiría «null»
+  const steps = [["listo", "Listo para descargar"], ["enviado", "Enviado"], ["contestado", "Contestó"]];
+  const pos = { falta: -1, listo: 0, enviado: 1, contestado: 2 }[st.k];
+  const pdf = d.diagnostico ? h("a", { class: "btn primary btn-lg", href: d.diagnostico.url, target: "_blank", rel: "noopener" }, "Abrir y descargar PDF") : null;
+  const reply = h("button", { class: "btn btn-lg", onclick: () => logInteraction(L, reload) }, "Registrar su respuesta");
+  const what = {
+    falta: [`Aún no hay diagnóstico para este negocio. Pide en Claude Code: «arma el diagnóstico visual de ${L.lead_id}».`, []],
+    listo: canSendDiagnosis(L, d) ? ["Contestó y está en conversación: mándale el PDF por el mismo canal con un mensaje corto.", [pdf, h("button", { class: "btn btn-lg", onclick: () => sendDiagnosis(L, d, reload) }, "Enviar y registrar")]]
+      : ["Ya está listo. Se manda cuando el prospecto conteste y acepte recibirlo; cuando conteste, registra su respuesta.", [pdf, reply]],
+    enviado: [`Se lo mandaste ${relDate(st.sent)}. Esperando su respuesta.`, [pdf, reply]],
+    contestado: ["Contestó después de recibirlo. Siguiente paso: proponerle la llamada de 15 minutos.",
+      [(d.transiciones || []).includes("interesado") ? h("button", { class: "btn primary btn-lg", onclick: () => moveLead(L, "interesado", reload) }, "Mover a Interesado") : null, pdf]],
+  }[st.k];
+  return h("div", { class: `card diag-card ${st.k}` },
+    h("div", { class: "card-head" }, h("h3", {}, "Diagnóstico en PDF"), st.k !== "falta" ? h("span", { class: "badge info" }, DIAG_LABEL[st.k]) : null),
+    h("ol", { class: "diag-steps" }, steps.map(([k, l], i) => h("li", { class: i < pos ? "done" : i === pos ? "now" : "" }, h("span", { class: "ds-dot" }, i < pos ? "✓" : i + 1), l))),
+    h("p", { class: "diag-what" }, what[0]), h("div", { class: "row" }, what[1]));
+}
+// Resumen de la ficha: lo que encontró la investigación (2–3 hallazgos) y el mensaje que se le va a mandar.
+function researchBox(L, d) {
+  const evs = (d.evidencia?.evidencias || []).map((e) => ({ ...e, fecha: e.fecha_verificacion }))
+    .sort((a, b) => (a.confianza === "alta" ? 0 : 1) - (b.confianza === "alta" ? 0 : 1)).slice(0, 3);
+  const b = d.borradores.find((x) => !(x.meta?.estado || "").startsWith("no_elegible")) || d.borradores[0];
+  const nc = notConsulted(L);
+  const state = L.estado_pipeline === "pendiente_aprobacion" ? ["warn", "Por aprobar"] : L.estado_pipeline === "aprobado" ? ["ok", "Aprobado, listo para enviar"]
+    : CONTACT_STATES.has(L.estado_pipeline) || DEAL_STATES.has(L.estado_pipeline) ? ["info", "Ya se envió"] : ["neutral", "Borrador"];
+  return h("div", { class: "grid cols-2 research-box" },
+    h("div", { class: "card" }, h("h3", {}, "Qué encontró la investigación"), findingsView(evs),
+      (d.evidencia?.evidencias || []).length > 3 ? h("p", { class: "faint" }, `Hay ${d.evidencia.evidencias.length - 3} hallazgo(s) más en la pestaña Investigación.`) : null,
+      nc.length ? h("p", { class: "faint" }, h("strong", {}, "Aún no consultado: "), nc.join("; ")) : null),
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h3", {}, "El mensaje para este negocio"), b ? h("span", { class: `badge ${state[0]}` }, state[1]) : null),
+      b ? [h("div", { class: "message compact" }, preview(b.mensaje, 420)),
+        h("div", { class: "row fu-gap" }, L.estado_pipeline === "pendiente_aprobacion" ? h("a", { class: "btn primary", href: `#/mensajes/${L.lead_id}` }, "Revisar y aprobar") : null,
+          L.estado_pipeline === "aprobado" ? h("a", { class: "btn primary", href: `#/mensajes/${L.lead_id}` }, "Ir a enviarlo") : null,
+          h("button", { class: "btn", onclick: () => copyText(b.mensaje, "Mensaje copiado.") }, "Copiar"))]
+        : emptyState("Aún no hay mensaje", L.clasificacion === "C" ? "Los prospectos clase C no llevan mensaje." : `Pide en Claude Code: «prepara el mensaje de ${L.lead_id}».`)));
+}
+// Diagnóstico visual (cloudflare/src/diagnostico.js): página para el cliente que se descarga en PDF y se envía a mano.
+function diagnosisNotice(L, d) {
+  if (d.diagnostico) return h("div", { class: "notice safe", style: "margin-bottom:12px" }, `Diagnóstico visual listo (versión ${d.diagnostico.version}, ${fmtDT(d.diagnostico.actualizado)}). `,
+    h("a", { href: d.diagnostico.url, target: "_blank", rel: "noopener" }, "Ver diagnóstico y descargar PDF"));
+  return h("div", { class: "notice", style: "margin-bottom:12px" }, `Sin diagnóstico visual todavía. Pide en Claude Code: «arma el diagnóstico visual de ${L.lead_id}».`);
+}
+// Auditoría comercial: sección «## 10. Auditoría comercial» del dossier (hasta la siguiente sección numerada).
+function auditSection(dossier) {
+  const t = dossier || ""; const m = t.match(/^##\s*10\.?\s*Auditor[ií]a comercial[^\n]*\n/m);
+  if (!m) return "";
+  const rest = t.slice(m.index + m[0].length); const end = rest.search(/^##\s+\d+\.?\s/m);
+  return (end >= 0 ? rest.slice(0, end) : rest).trim();
+}
+const TIPO = { "HECHO": "ok", "HIPÓTESIS": "warn", "HIPOTESIS": "warn", "NO VERIFICABLE": "neutral" };
+function auditView(text) {
+  const box = md(text); box.classList?.add("audit");
+  box.querySelectorAll?.("td").forEach((td) => { const k = (td.textContent || "").trim().toUpperCase(); if (TIPO[k]) td.replaceChildren(h("span", { class: `badge ${TIPO[k]}` }, k)); });
+  return box;
+}
+function confBadge(c) { const [tone, label] = CONF[c] || ["neutral", "Aún no verificado"]; return h("span", { class: `badge ${tone}` }, tone === "ok" ? `✓ ${label}` : label); }
 function evidenceCard(ev, L) {
   if (!ev) return h("div", { class: "card empty" }, "Sin evidencia estructurada.");
-  return h("div", { class: "card" }, h("h3", {}, "Evidencia de problemas detectados"),
-    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Señal", "Observación", "Fuente", "Verificado", "Método", "Confianza"].map((x) => h("th", {}, x)))),
-      h("tbody", {}, ev.evidencias.map((e) => h("tr", {}, h("td", {}, h("span", { class: "badge accent" }, e.senal)), h("td", {}, e.observacion),
-        h("td", {}, h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, e.url.replace(/^https?:\/\//, "").slice(0, 40))), h("td", {}, e.fecha_verificacion), h("td", { class: "muted" }, e.metodo), h("td", {}, confBadge(e.confianza))))))),
+  return h("div", { class: "card" }, h("h3", {}, "Problemas que encontró la investigación"),
+    h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Problema", "Qué se vio", "Dónde", "Cuándo", "¿Verificado?"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, ev.evidencias.map((e) => h("tr", {}, h("td", {}, h("strong", {}, SENAL[e.senal] || "Hallazgo")), h("td", {}, e.observacion, e.metodo ? h("div", { class: "faint" }, `Cómo: ${e.metodo}`) : null),
+        h("td", {}, e.url ? h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, sourceName(e.url)) : "—"), h("td", {}, relDate(e.fecha_verificacion)), h("td", {}, confBadge(e.confianza))))))),
     h("div", { class: "grid cols-2", style: "margin-top:14px" },
       h("div", {}, h("h3", {}, "Fuentes consultadas"), h("ul", {}, [ev.fuente_url, ...(ev.otras_fuentes || [])].filter(Boolean).map((u) => h("li", {}, h("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, u))))),
-      h("div", {}, h("h3", {}, "Datos no encontrados"), (ev.campos_no_encontrados || []).length ? h("ul", {}, ev.campos_no_encontrados.map((c) => h("li", {}, c))) : h("p", { class: "muted" }, "Ninguno."),
-        h("p", { class: "faint", style: "font-size:12px" }, "«No encontrado»: se revisaron las fuentes y el dato no está publicado. «No disponible»: la fuente no pudo consultarse; ver notas del prospecto."))));
+      h("div", {}, h("h3", {}, "Buscado y no publicado"), (ev.campos_no_encontrados || []).length ? h("ul", {}, ev.campos_no_encontrados.map((c) => h("li", {}, CAMPO[c] || c))) : h("p", { class: "muted" }, "Nada: todo lo buscado apareció."),
+        notConsulted(L).length ? [h("h3", { class: "fu-gap" }, "Aún no consultado"), h("ul", {}, notConsulted(L).map((c) => h("li", {}, c)))] : null,
+        h("p", { class: "faint", style: "font-size:12px" }, "«Buscado y no publicado»: se revisó y el negocio no lo publica. «Aún no consultado»: esa fuente no se pudo revisar todavía."))));
 }
 
 // Pipeline: cinco fases del flujo activo; cada tarjeta muestra su estado exacto. Lo que está fuera del flujo, plegado abajo.
 const PHASES = [["Preparación", ["calificado", "mensaje_borrador"]], ["Aprobación", ["pendiente_aprobacion", "aprobado"]], ["Contacto", ["contactado", "en_conversacion"]],
   ["Oportunidad", ["interesado", "reunion_agendada", "demo_realizada"]], ["Cierre", ["propuesta_enviada", "negociacion"]]];
 const money = (n) => `$${Math.round(n).toLocaleString("es-MX")}`;
+// Avance natural de cada estado (lo que se ofrece como botón principal). Solo transiciones válidas del esquema.
+const FORWARD = { mensaje_borrador: ["pendiente_aprobacion"], pendiente_aprobacion: ["aprobado"], aprobado: ["contactado"], contactado: ["en_conversacion"],
+  en_conversacion: ["interesado"], interesado: ["reunion_agendada"], reunion_agendada: ["demo_realizada"], demo_realizada: ["propuesta_enviada"], propuesta_enviada: ["ganado", "negociacion"], negociacion: ["ganado"], pausado: ["en_conversacion"] };
+const FORWARD_LABEL = { mensaje_borrador: "Preparar mensaje", pendiente_aprobacion: "Mandar a aprobar", aprobado: "Revisar y aprobar", contactado: "Ya lo envié", en_conversacion: "Contestó",
+  interesado: "Está interesado", reunion_agendada: "Agendó reunión", demo_realizada: "Demo hecha", propuesta_enviada: "Propuesta enviada", negociacion: "Negociando", ganado: "¡Ganado!" };
+// Por qué no se puede soltar en una fase, en palabras.
+function whyNot(L, phase) {
+  const s = L.estado_pipeline;
+  if (s === "pendiente_aprobacion" || s === "mensaje_borrador" || s === "calificado") return "Primero hay que aprobar su mensaje y enviarlo.";
+  if (s === "aprobado") return "Primero envíale el mensaje y márcalo como enviado.";
+  if (s === "contactado") return "Para pasar a Oportunidad primero tiene que contestar: muévelo a «Contacto» como En conversación.";
+  if (phase === "Cierre") return "Para Cierre primero tiene que mostrar interés o tener una reunión.";
+  return "Ese movimiento no está permitido desde su etapa actual.";
+}
+async function moveTo(L, to, reload) {
+  if (to === "aprobado") { location.hash = `#/mensajes/${L.lead_id}`; return; }
+  if (to === "contactado") return markSent(L, reload);
+  return moveLead(L, to, reload);
+}
 views.pipeline = async (v) => {
   const p = await api("/api/pipeline"); FINALS = p.finales;
   const reload = () => route();
   const inFlow = new Set(PHASES.flatMap(([, s]) => s));
+  const F = { q: "", clase: "", canal: "", orden: "puntos" }; const MAX = 25; const expanded = new Set();
+  const valueOf = (L) => (+L.monto_implementacion || 0) ? `${money(+L.monto_implementacion)}${+L.monto_mensual ? ` + ${money(+L.monto_mensual)}/mes` : ""}` : "";
   const card = (L) => {
-    const venc = L.proximo_seguimiento && L.proximo_seguimiento < todayStr(); const dias = daysSince(L.fecha_actualizacion);
-    return h("article", { class: `kcard ${venc ? "late" : ""}` },
+    const venc = L.proximo_seguimiento && L.proximo_seguimiento < todayStr();
+    const trans = p.transiciones[L.estado_pipeline] || [];
+    const fwd = (FORWARD[L.estado_pipeline] || []).filter((t) => trans.includes(t) || t === "aprobado");
+    const accion = String(L.accion_texto || "").replace(/\s*\(FU\d\)/g, "");
+    const el = h("article", { class: `kcard ${venc ? "late" : ""}`, draggable: L.opt_out === "true" ? null : "true",
+      ondragstart: (e) => { e.dataTransfer.setData("text/plain", L.lead_id); el.classList.add("dragging"); }, ondragend: () => el.classList.remove("dragging") },
       h("a", { class: "t", href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio),
-      h("div", { class: "meta" }, badgeClass(L.clasificacion), h("span", {}, `${L.puntaje_total} pts`), L.ciudad ? h("span", {}, L.ciudad) : null),
-      h("div", { class: "k-state" }, stateEl(L.estado_pipeline), dias != null ? h("span", { class: `k-age ${dias >= 7 ? "old" : ""}`, title: "Días desde el último cambio registrado" }, dias === 0 ? "hoy" : `${dias} d`) : null),
-      L.proxima_accion ? h("div", { class: "k-next" }, venc ? h("span", { class: "badge bad" }, "vencida") : null, " ", L.proxima_accion, L.proximo_seguimiento && !L.proxima_accion.includes(L.proximo_seguimiento) ? h("span", { class: "faint" }, ` · ${L.proximo_seguimiento}`) : null) : null,
-      L.opt_out === "true" ? null : transitionSelect(L, p.transiciones[L.estado_pipeline] || [], reload));
+      h("div", { class: "meta" }, badgeClass(L.clasificacion), h("span", {}, `${L.puntaje_total} pts`), L.canal_preferido ? h("span", {}, CANAL[L.canal_preferido] || L.canal_preferido) : null, valueOf(L) ? h("span", { class: "k-val" }, valueOf(L)) : null),
+      h("div", { class: "k-state" }, stateEl(L.estado_pipeline)),
+      L.proximo_seguimiento ? h("div", { class: "k-next" }, h("span", { class: venc ? "bad-text" : "" }, venc ? dueText(L.proximo_seguimiento) : `Próximo: ${relDate(L.proximo_seguimiento)}`), accion ? h("span", { class: "faint" }, ` · ${accion}`) : null) : null,
+      h("div", { class: "faint k-last" }, L.ultimo_contacto ? `Último contacto ${relDate(L.ultimo_contacto)}` : "Sin contacto todavía"),
+      L.estado_pipeline === "calificado" ? h("div", { class: "faint k-last" }, L.clasificacion === "C" ? "Clase C: no lleva mensaje." : `Pide en Claude Code: «prepara el mensaje de ${L.lead_id}».`) : null,
+      L.opt_out === "true" ? null : h("div", { class: "k-acts" }, fwd.map((t, i) => h("button", { class: `btn sm ${i === 0 ? "primary" : ""}`, onclick: () => moveTo(L, t, reload) }, `${FORWARD_LABEL[t] || STATE_LABEL[t]} →`)),
+        trans.filter((t) => !fwd.includes(t) && t !== "aprobado").length ? h("details", { class: "menu k-more" }, h("summary", { class: "btn sm ghost" }, "Más"),
+          h("div", { class: "menu-list" }, trans.filter((t) => !fwd.includes(t) && t !== "aprobado").map((t) => h("button", { class: `menu-item ${["perdido", "descartado"].includes(t) ? "danger" : ""}`, onclick: () => moveTo(L, t, reload) }, STATE_LABEL[t])))) : null));
+    return el;
   };
-  const active = p.leads.filter((L) => inFlow.has(L.estado_pipeline));
-  const out = p.leads.filter((L) => !inFlow.has(L.estado_pipeline));
+  const filtered = () => p.leads.filter((L) => (!F.q || norm(L.nombre_negocio).includes(norm(F.q))) && (!F.clase || L.clasificacion === F.clase) && (!F.canal || L.canal_preferido === F.canal))
+    .sort(F.orden === "fecha" ? (a, b) => (a.proximo_seguimiento || "9999").localeCompare(b.proximo_seguimiento || "9999")
+      : F.orden === "contacto" ? (a, b) => (b.ultimo_contacto || "").localeCompare(a.ultimo_contacto || "") : (a, b) => +b.puntaje_total - +a.puntaje_total);
+  const board = h("div", { class: "kanban phases" }); const outEl = h("div");
+  function drop(e, name, states) {
+    e.preventDefault(); e.currentTarget.classList.remove("drop-on");
+    const L = p.leads.find((x) => x.lead_id === e.dataTransfer.getData("text/plain")); if (!L || states.includes(L.estado_pipeline)) return;
+    const opts = (p.transiciones[L.estado_pipeline] || []).filter((t) => states.includes(t));
+    if (L.estado_pipeline === "pendiente_aprobacion" && states.includes("aprobado")) return moveTo(L, "aprobado", reload);
+    if (!opts.length) return toast(whyNot(L, name), "bad");
+    if (opts.length === 1) return moveTo(L, opts[0], reload);
+    modal({ title: `Mover a ${name}`, text: `${L.nombre_negocio}: ¿a qué etapa?`, fields: [{ name: "to", label: "Etapa", type: "select", options: opts.map((t) => ({ value: t, label: STATE_LABEL[t] })) }], confirm: "Mover" })
+      .then((r) => r && moveTo(L, r.to, reload));
+  }
+  function draw() {
+    const list = filtered(); const active = list.filter((L) => inFlow.has(L.estado_pipeline)); const out = list.filter((L) => !inFlow.has(L.estado_pipeline));
+    board.replaceChildren(...PHASES.map(([name, states]) => { const items = active.filter((L) => states.includes(L.estado_pipeline));
+      const monto = items.reduce((n, L) => n + (+L.monto_implementacion || 0), 0); const show = expanded.has(name) ? items : items.slice(0, MAX);
+      return h("section", { class: "col", "aria-label": name, ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("drop-on"); }, ondragleave: (e) => e.currentTarget.classList.remove("drop-on"), ondrop: (e) => drop(e, name, states) },
+        h("div", { class: "col-head" }, h("span", {}, name), h("span", { class: "n" }, items.length)),
+        h("div", { class: "col-sub" }, states.map((s) => STATE_LABEL[s]).join(" · "), monto ? h("span", {}, ` · ${money(monto)}`) : null),
+        h("div", { class: "col-body" }, items.length ? show.map(card) : h("div", { class: "col-empty" }, "Arrastra aquí un prospecto"),
+          items.length > show.length ? h("button", { class: "btn sm ghost", onclick: () => { expanded.add(name); draw(); } }, `Ver ${items.length - show.length} más`) : null)); }));
+    outEl.replaceChildren(out.length ? h("details", { class: "card out-flow" }, h("summary", {}, `Fuera del flujo activo (${out.length})`, h("span", { class: "faint" }, " · en pausa, ganados, perdidos, descartados y bajas")),
+      h("div", { class: "out-grid" }, p.estados.filter((s) => !inFlow.has(s)).map((s) => { const items = out.filter((L) => L.estado_pipeline === s); if (!items.length) return null;
+        return h("div", {}, h("h3", {}, `${STATE_LABEL[s]} (${items.length})`), h("div", { class: "col-body" }, items.slice(0, MAX).map(card), items.length > MAX ? h("div", { class: "faint" }, `y ${items.length - MAX} más (búscalos en Prospectos)`) : null)); }).filter(Boolean))) : "");
+  }
   const propuesto = p.leads.filter((L) => DEAL_STATES.has(L.estado_pipeline) || L.estado_pipeline === "ganado").reduce((n, L) => n + (+L.monto_implementacion || 0), 0);
   const ganados = p.leads.filter((L) => L.estado_pipeline === "ganado").length;
   const stat = (label, val) => h("div", { class: "pstat" }, h("strong", {}, val), h("span", {}, label));
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Pipeline"), h("p", {}, "Flujo activo por fase. Cada tarjeta ofrece solo los movimientos válidos del esquema; las bajas se registran desde la ficha.")),
+  const sel = (key, label, opts) => h("select", { class: "input sm", "aria-label": label, onchange: (e) => { F[key] = e.target.value; draw(); } }, opts.map(([v2, l]) => h("option", { value: v2, selected: F[key] === v2 }, l)));
+  draw();
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Pipeline"), h("p", {}, "Avanza cada prospecto con su botón o arrastra la tarjeta a otra fase. Si un movimiento no se puede, el CRM te dice por qué.")),
       h("a", { class: "btn", href: "#/prospectos" }, "Ver como lista")),
-    h("div", { class: "pstats" }, stat("en flujo activo", active.length), stat("en oportunidad o cierre", p.leads.filter((L) => DEAL_STATES.has(L.estado_pipeline)).length),
+    h("div", { class: "pstats" }, stat("en flujo activo", p.leads.filter((L) => inFlow.has(L.estado_pipeline)).length), stat("en oportunidad o cierre", p.leads.filter((L) => DEAL_STATES.has(L.estado_pipeline)).length),
       stat("ganados", ganados), stat("implementación propuesta", propuesto ? money(propuesto) : "—")),
-    h("div", { class: "kanban phases" }, PHASES.map(([name, states]) => { const items = active.filter((L) => states.includes(L.estado_pipeline));
-      const monto = items.reduce((n, L) => n + (+L.monto_implementacion || 0), 0);
-      return h("section", { class: "col", "aria-label": name },
-        h("div", { class: "col-head" }, h("span", {}, name), h("span", { class: "n" }, items.length)),
-        h("div", { class: "col-sub" }, states.map((s) => STATE_LABEL[s]).join(" · "), monto ? h("span", {}, ` · ${money(monto)}`) : null),
-        h("div", { class: "col-body" }, items.length ? items.map(card) : h("div", { class: "col-empty" }, "Sin prospectos"))); })),
-    out.length ? h("details", { class: "card out-flow" }, h("summary", {}, `Fuera del flujo activo (${out.length})`, h("span", { class: "faint" }, " · en pausa, ganados, perdidos, descartados y bajas")),
-      h("div", { class: "out-grid" }, p.estados.filter((s) => !inFlow.has(s)).map((s) => { const items = out.filter((L) => L.estado_pipeline === s); if (!items.length) return null;
-        return h("div", {}, h("h3", {}, `${STATE_LABEL[s]} (${items.length})`), h("div", { class: "col-body" }, items.map(card))); }).filter(Boolean))) : null);
+    h("div", { class: "rv-filters" }, h("input", { class: "input sm", type: "search", placeholder: "Buscar negocio…", "aria-label": "Buscar negocio", oninput: (e) => { F.q = e.target.value; draw(); } }),
+      sel("clase", "Clase", [["", "Todas las clases"], ["A", "Clase A"], ["B", "Clase B"], ["C", "Clase C"]]),
+      sel("canal", "Canal", [["", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["telefono", "Llamada"], ["instagram_dm", "Instagram DM"]]),
+      sel("orden", "Ordenar", [["puntos", "Más puntos primero"], ["fecha", "Próxima acción más cercana"], ["contacto", "Contacto más reciente"]])),
+    board, outEl);
 };
+
+// Errores de validación del candidato → qué falta y cómo arreglarlo, en palabras.
+const FIELD = { nombre_negocio: "Nombre del negocio", nicho: "Nicho", ciudad: "Ciudad", estado_mx: "Estado", fuente: "Fuente", fuente_url: "Enlace de la fuente", fecha_fuente: "Fecha de la fuente",
+  notas: "Notas", evidencias: "Evidencias", calificacion: "Calificación", telefono_e164: "Teléfono", email: "Correo", dominio: "Sitio web", nombre_ciudad: "Nombre y ciudad" };
+const fieldName = (k) => FIELD[k] || CAMPO[k] || k.replace(/_/g, " ");
+const senalList = (s) => String(s || "").split(/[,;\s]+/).filter(Boolean).map((x) => SENAL[x] || x).join(", ");
+function explainError(e) {
+  let m;
+  if ((m = e.match(/^candidato\.calificacion: obligatorio/))) return ["Todavía no está calificado.", "califícalo"];
+  if ((m = e.match(/^candidato\.(\w+)(?:\[\d+\])?(?:\.\w+)*: campo no permitido/))) return [`Trae un dato que el CRM no acepta («${fieldName(m[1])}»).`, "corrígelo y vuelve a subirlo"];
+  if ((m = e.match(/^candidato\.(\w+)(?:\[\d+\])?(?:\.(\w+))?: obligatorio/))) return [`Falta «${fieldName(m[2] || m[1])}».`, "complétalo y vuelve a subirlo"];
+  if ((m = e.match(/^candidato\.(\w+).*(fuera de catálogo|no cumple|inválido|demasiado)/))) return [`El dato «${fieldName(m[1])}» no tiene un valor válido.`, "corrígelo y vuelve a subirlo"];
+  if ((m = e.match(/señales sin evidencia: (.*)/))) return [`Marcó problemas sin prueba: ${senalList(m[1])}.`, "documenta la evidencia o quita esas señales"];
+  if ((m = e.match(/confianza baja (.*?);/))) return [`Estos problemas solo se vieron en el buscador: ${senalList(m[1])}.`, "confírmalos en el navegador o quítalos"];
+  if (/sin ningún canal de contacto/.test(e)) return ["No tiene teléfono, WhatsApp ni correo verificado; sin eso no puede ser A o B.", "busca un contacto publicado por el negocio"];
+  if (/whatsapp > 8 exige/.test(e)) return ["Le dio puntos por WhatsApp, pero no hay un WhatsApp verificado.", "verifica el WhatsApp o ajusta los puntos"];
+  if (/contacto > 0 exige/.test(e)) return ["Le dio puntos de contacto sin ningún contacto verificado.", "verifica un contacto o ajusta los puntos"];
+  if (/≠|problema > 0 exige/.test(e)) return ["La calificación no cuadra con la rúbrica (puntos o clase mal sumados).", "recalifícalo"];
+  return [humanize(e.replace(/^candidato\./, "")), "revísalo"];
+}
+const DUPKEY = { telefono_e164: "el mismo teléfono", whatsapp: "el mismo WhatsApp", email: "el mismo correo", dominio: "el mismo sitio web", google_maps_url: "la misma ficha de Google Maps", instagram: "el mismo Instagram", facebook: "el mismo Facebook" };
+function candidateCard(c, names, reload) {
+  const reject = async (motivo0) => { const m = await modal({ title: "Descartar candidato", text: `${c.nombre_negocio}: se quita de la revisión (se conserva en el historial).`, fields: [{ name: "motivo", label: "Motivo", required: true, type: "textarea", value: motivo0 || "" }], confirm: "Descartar" });
+    if (!m) return; try { await api("/api/review/reject", { archivo: c.archivo, motivo: m.motivo }); toast("Candidato descartado.", "ok"); reload(); } catch (e) { toast(e.message, "bad"); } };
+  const register = async (sucursal) => { const ok = await modal({ title: sucursal ? `Registrar como sucursal de ${names[sucursal] || sucursal}` : "Registrar en el CRM", text: `${c.nombre_negocio}: el CRM lo valida otra vez antes de registrarlo.`, confirm: "Registrar" });
+    if (!ok) return; try { const res = await api("/api/review/register", { archivo: c.archivo, ...(sucursal ? { sucursal_de: sucursal } : {}) }); toast(`Registrado como ${res.resultado.registrado}.`, "ok"); reload(); } catch (e) { toast(humanize(e.message), "bad"); } };
+  const errs = c.errores.map(explainError);
+  const fixes = [...new Set(errs.map(([, f]) => f))];
+  const prompt = `Corrige el candidato ${c.archivo} (${c.nombre_negocio}): ${fixes.join("; ")}. Errores del CRM: ${c.errores.join(" | ")}`;
+  const possible = (c.posibles_duplicados || []).filter(([, same]) => !same);
+  const blocks = [];
+  if (c.suprimido.length) blocks.push(h("div", { class: "notice bad" }, "Pidió no recibir mensajes (está en la lista de exclusión): no se puede registrar."));
+  if (c.duplicados.length) blocks.push(h("div", { class: "notice bad dup" }, h("strong", {}, "Ya existe en el CRM. "),
+    c.duplicados.map(([id, keys]) => h("div", {}, h("a", { href: `#/prospectos/${id}` }, names[id] || id), ` — tiene ${keys.map(([k]) => DUPKEY[k] || fieldName(k)).join(" y ")}.`)),
+    h("div", { class: "faint" }, "No se puede registrar dos veces el mismo negocio. Si este candidato trae datos nuevos, pídele a Claude que los agregue al prospecto existente."),
+    h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: () => reject(`Duplicado de ${c.duplicados.map(([id]) => id).join(", ")}`) }, "Es el mismo: descartar"),
+      h("button", { class: "btn sm", onclick: () => copyText(`Agrega al prospecto ${c.duplicados[0][0]} los datos nuevos del candidato ${c.archivo} (${c.nombre_negocio}) y luego descarta el candidato.`, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para juntar datos"))));
+  else if (possible.length) blocks.push(h("div", { class: "notice warn dup" }, h("strong", {}, "Se llama igual que otro prospecto de la misma ciudad. "),
+    possible.map(([id]) => h("div", {}, h("a", { href: `#/prospectos/${id}` }, names[id] || id), " — con otra dirección.")),
+    h("div", { class: "row" }, !errs.length ? possible.map(([id]) => h("button", { class: "btn sm primary", onclick: () => register(id) }, `Es otra sucursal: registrar`)) : null,
+      h("button", { class: "btn sm", onclick: () => reject(`Mismo negocio que ${possible.map(([id]) => id).join(", ")}`) }, "Es el mismo: descartar"))));
+  if (!c.calificado) blocks.push(h("div", { class: "notice warn" }, h("strong", {}, "Falta investigarlo: "), "aún no tiene evidencia ni calificación.",
+    h("div", { class: "row" }, h("button", { class: "btn sm", onclick: () => copyText(`Investiga y califica el candidato ${c.archivo} (${c.nombre_negocio}, ${c.ciudad || ""}).`, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para Claude"))));
+  else if (errs.length) blocks.push(h("div", { class: "notice warn" }, h("strong", {}, "Qué falta para registrarlo"),
+    h("ul", { class: "fix-list" }, errs.map(([what, fix]) => h("li", {}, what, h("span", { class: "faint" }, ` → ${fix}.`)))),
+    h("div", { class: "row" }, h("button", { class: "btn sm", onclick: () => copyText(prompt, "Instrucción copiada: pégala en Claude Code.") }, "Copiar instrucción para Claude"))));
+  const canRegister = c.listo_para_registrar && !possible.length;
+  const verified = (c.evidencias || []).filter((e) => e.confianza === "alta").length;
+  return h("div", { class: "card cand" },
+    h("div", { class: "row cand-head" }, h("div", {}, h("strong", {}, c.nombre_negocio || c.archivo), " ", c.clasificacion ? badgeClass(c.clasificacion) : h("span", { class: "badge warn" }, "por investigar"),
+        c.puntaje ? h("span", { class: "muted" }, ` ${c.puntaje} pts`) : null, c.ciudad ? h("span", { class: "muted" }, ` · ${c.ciudad}`) : null,
+        h("div", { class: "faint" }, canRegister ? "Listo para registrar." : c.duplicados.length || c.suprimido.length ? "No se puede registrar." : "Necesita un ajuste antes de registrarse.")),
+      h("div", { class: "row" }, canRegister ? h("button", { class: "btn primary", onclick: () => register() }, "Registrar") : null,
+        c.duplicados.length ? null : h("button", { class: "btn ghost", onclick: () => reject() }, "Descartar"))),
+    blocks,
+    (c.evidencias || []).length ? h("details", {}, h("summary", {}, `Qué encontró (${c.evidencias.length} hallazgo${c.evidencias.length === 1 ? "" : "s"}, ${verified} visto${verified === 1 ? "" : "s"} en navegador)`),
+      findingsView(c.evidencias.map((e) => ({ ...e, fecha: e.fecha_verificacion })))) : null);
+}
 
 views.investigacion = async (v) => {
   const r = await api("/api/research"); const reload = () => route();
-  const review = r.revision;
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Investigación"), h("p", {}, "Candidatos en revisión antes de registrarse, y evidencia de cada prospecto."))),
-    h("div", { class: "card" }, h("h2", {}, `Área de revisión (${review.length})`),
-      review.length ? h("div", { class: "stack" }, review.map((c) => h("div", { class: "card", style: "background:var(--surface-2)" },
-        h("div", { class: "row", style: "justify-content:space-between" }, h("div", {}, h("strong", {}, c.nombre_negocio || c.archivo), " ", c.clasificacion ? badgeClass(c.clasificacion) : h("span", { class: "badge warn" }, "por investigar"),
-          c.ciudad ? h("span", { class: "muted" }, ` · ${c.ciudad}`) : null,
-          h("div", { class: "faint mono" }, c.archivo)),
-          h("div", { class: "row" }, h("button", { class: "btn primary", disabled: !c.listo_para_registrar, onclick: async () => {
-            const ok = await modal({ title: "Registrar en el CRM", text: `${c.nombre_negocio}: se validará de nuevo (esquema, duplicados, exclusiones, coherencia de la calificación).`, confirm: "Registrar" });
-            if (!ok) return; try { const res = await api("/api/review/register", { archivo: c.archivo }); toast(`Registrado como ${res.resultado.registrado}.`, "ok"); reload(); } catch (e) { toast(e.message, "bad"); } } }, "Registrar"),
-            h("button", { class: "btn", onclick: async () => { const m = await modal({ title: "Rechazar candidato", fields: [{ name: "motivo", label: "Motivo", required: true, type: "textarea" }], confirm: "Rechazar" });
-              if (!m) return; try { await api("/api/review/reject", { archivo: c.archivo, motivo: m.motivo }); toast("Candidato rechazado (se conserva en rechazados/).", "ok"); reload(); } catch (e) { toast(e.message, "bad"); } } }, "Rechazar"))),
-        !c.calificado ? h("div", { class: "notice warn", style: "margin-top:10px" }, h("strong", {}, "Por investigar: "), "aún no tiene evidencia ni calificación. Pide a Claude que lo investigue (Google Maps, sitio, Meta Ads) y lo califique antes de registrarlo.")
-          : c.errores.length ? h("div", { class: "notice warn", style: "margin-top:10px" }, h("strong", {}, "Pendiente de revisión: "), h("ul", {}, c.errores.map((e) => h("li", {}, e)))) : null,
-        c.posibles_duplicados?.length ? h("div", { class: "notice warn", style: "margin-top:10px" }, `Posible duplicado (mismo nombre y ciudad): ${c.posibles_duplicados.map((x) => x[0]).join(", ")}`) : null,
-        c.duplicados.length ? h("div", { class: "notice bad", style: "margin-top:10px" }, `Duplicado de ${c.duplicados.map((x) => x[0]).join(", ")}`) : null,
-        c.suprimido.length ? h("div", { class: "notice bad", style: "margin-top:10px" }, "En lista de exclusión: no se puede registrar.") : null,
-        c.evidencias.length ? h("details", { style: "margin-top:10px" }, h("summary", {}, `${c.evidencias.length} evidencias`), h("ul", {}, c.evidencias.map((e) => h("li", {}, `${e.senal}: ${e.observacion} `, confBadge(e.confianza))))) : null)))
-        : h("div", { class: "empty" }, "No hay candidatos en revisión. Para investigar, pide en Claude Code: «investiga 10 dentistas en Puebla» (ver docs/OPERACION.md).")),
-    h("h2", { style: "margin-top:24px" }, "Evidencia por prospecto"),
-    h("div", { class: "stack" }, r.leads.map((L) => h("div", { class: "card" },
-      h("div", { class: "row", style: "justify-content:space-between;margin-bottom:10px" }, h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, h("strong", {}, L.nombre_negocio)), " ", badgeClass(L.clasificacion), h("span", { class: "muted" }, ` ${L.puntaje} pts`)),
-        h("div", { class: "row" }, Object.entries(L.confianza).map(([c, n]) => h("span", { class: `badge ${{ alta: "ok", media: "warn", baja: "bad" }[c]}` }, `${n} ${c}`)))),
-      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Problema detectado", "Evidencia", "Verificado", "Confianza"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, L.evidencias.map((e) => h("tr", {}, h("td", {}, h("span", { class: "badge accent" }, e.senal)), h("td", {}, e.observacion, " ", h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, "fuente")), h("td", {}, e.fecha_verificacion), h("td", {}, confBadge(e.confianza))))))),
-      h("div", { class: "row faint", style: "margin-top:10px;font-size:12px" }, `Fuente: ${L.fuente} (${L.fecha_fuente}) · No encontrados: ${L.campos_no_encontrados.join(", ") || "ninguno"}`),
-      L.no_disponibles.length ? h("div", { class: "faint", style: "font-size:12px" }, `No disponibles: ${L.no_disponibles.join("; ")}`) : null))));
+  const names = Object.fromEntries(r.leads.map((L) => [L.lead_id, L.nombre_negocio]));
+  const review = r.revision.slice().sort((a, b) => (b.listo_para_registrar - a.listo_para_registrar) || (+b.puntaje || 0) - (+a.puntaje || 0));
+  const ready = review.filter((c) => c.listo_para_registrar && !(c.posibles_duplicados || []).some(([, s]) => !s));
+  const dups = review.filter((c) => c.duplicados.length);
+  let filtro = dups.length && dups.length >= review.length / 2 ? "dup" : "todos";
+  const seg = h("div", { class: "seg" }); const list = h("div", { class: "stack" });
+  const groups = { todos: ["Todos", review], listos: ["Listos para registrar", ready], ajuste: ["Necesitan ajuste", review.filter((c) => !c.listo_para_registrar && !c.duplicados.length)], dup: ["Duplicados", dups] };
+  const draw = () => { seg.replaceChildren(...Object.entries(groups).map(([k, [l, items]]) => h("button", { class: filtro === k ? "active" : "", onclick: () => { filtro = k; draw(); } }, `${l} (${items.length})`)));
+    const items = groups[filtro][1];
+    const bulk = filtro === "dup" && dups.length ? h("div", { class: "notice warn" }, `Estos ${dups.length} ya están registrados en el CRM con el mismo teléfono, correo o sitio. Lo normal es descartarlos.`,
+      h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: async () => {
+        const ok = await modal({ title: `Descartar ${dups.length} duplicados`, text: "Se quitan de la revisión con el motivo «ya registrado como …». Los prospectos registrados no cambian.", confirm: "Descartar duplicados" });
+        if (!ok) return; let n = 0;
+        for (const c of dups) { try { await api("/api/review/reject", { archivo: c.archivo, motivo: `Duplicado: ya registrado como ${c.duplicados.map(([id]) => id).join(", ")}` }); n++; } catch (e) { toast(`${c.nombre_negocio}: ${e.message}`, "bad"); } }
+        toast(`${n} duplicado${n === 1 ? "" : "s"} descartado${n === 1 ? "" : "s"}.`, "ok"); reload(); } }, `Descartar los ${dups.length} duplicados`))) : null;
+    list.replaceChildren(...[bulk, ...(items.length ? items.map((c) => candidateCard(c, names, reload)) : [h("div", { class: "empty" }, "Nada en este grupo.")])].filter(Boolean)); };
+  draw();
+  // Evidencia por prospecto: corta, con buscador; solo prospectos con hallazgos.
+  const withEv = r.leads.filter((L) => L.evidencias.length);
+  const evList = h("div", { class: "stack" }); let q = ""; let shown = 15;
+  const drawEv = () => { const items = withEv.filter((L) => !q || norm(L.nombre_negocio).includes(norm(q)));
+    evList.replaceChildren(...items.slice(0, shown).map((L) => { const ok = L.evidencias.filter((e) => e.confianza === "alta"), pend = L.evidencias.filter((e) => e.confianza !== "alta");
+      return h("details", { class: "card ev-item" }, h("summary", {}, h("strong", {}, L.nombre_negocio), " ", badgeClass(L.clasificacion), h("span", { class: "muted" }, ` ${L.puntaje} pts · `),
+          h("span", { class: "ok-text" }, `${ok.length} verificado${ok.length === 1 ? "" : "s"}`), pend.length ? h("span", { class: "warn-text" }, ` · ${pend.length} por confirmar`) : null),
+        ok.length ? [h("h4", {}, "Verificado en navegador"), findingsView(ok.map((e) => ({ ...e, fecha: e.fecha_verificacion })))] : null,
+        pend.length ? [h("h4", {}, "Falta confirmar"), findingsView(pend.map((e) => ({ ...e, fecha: e.fecha_verificacion })))] : null,
+        L.no_disponibles.length ? h("p", { class: "faint" }, h("strong", {}, "Aún no consultado: "), L.no_disponibles.map((x) => x.replace(/^no disponibles?:?\s*/i, "")).join("; ")) : null,
+        h("a", { href: `#/prospectos/${L.lead_id}` }, "Abrir ficha")); }),
+      items.length > shown ? h("button", { class: "btn", onclick: () => { shown += 30; drawEv(); } }, `Ver más (${items.length - shown} restantes)`) : "");
+  };
+  drawEv();
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Investigación"), h("p", {}, "Revisa los candidatos que investigó Claude y decide cuáles entran al CRM."))),
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Área de revisión (${review.length})`), review.length ? seg : null),
+      review.length ? list : h("div", { class: "empty" }, "No hay candidatos en revisión. Para investigar, pide en Claude Code: «investiga 10 dentistas en Puebla».")),
+    h("div", { class: "card fu-gap" }, h("div", { class: "card-head" }, h("h2", {}, `Evidencia por prospecto (${withEv.length})`),
+        h("input", { class: "input sm", type: "search", placeholder: "Buscar negocio…", "aria-label": "Buscar en evidencia", oninput: (e) => { q = e.target.value; shown = 15; drawEv(); } })),
+      h("p", { class: "faint" }, "Ábrelo para ver lo verificado y lo que falta confirmar."), evList));
 };
 
 function draftCard(b, L, reload, compact = false) {
@@ -655,16 +964,62 @@ function contactChips(L) {
   return h("div", { class: "contact-chips" }, items.map(([k, x]) => h("button", { class: "chip-copy", type: "button", title: `Copiar ${k.toLowerCase()}`, onclick: () => copyText(x, `${k} copiado.`) },
     h("span", {}, k), h("strong", {}, x))));
 }
+// Cambia códigos de señales (WEB_NONE…) por su frase dentro de textos libres del borrador.
+const humanize = (s) => (s || "").replace(/\b[A-Z]{2,4}_[A-Z_]+\b/g, (k) => (SENAL[k] ? `«${SENAL[k]}»` : k));
+// Dónde se vio un hallazgo, en palabras: «Google Maps», «su Facebook», «su sitio (dominio.com)».
+function sourceName(url) {
+  let host = ""; try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { return "fuente sin enlace"; }
+  if (/google\.[a-z.]+$/.test(host) && /maps/.test(url)) return "Google Maps";
+  const known = { "facebook.com": "su Facebook", "instagram.com": "su Instagram", "doctoralia.com.mx": "Doctoralia", "wa.me": "su enlace de WhatsApp", "api.whatsapp.com": "su enlace de WhatsApp" };
+  return known[host] || (Object.keys(known).find((k) => host.endsWith(k)) ? known[Object.keys(known).find((k) => host.endsWith(k))] : `su sitio (${host})`);
+}
+const CONF = { alta: ["ok", "Visto en navegador"], media: ["warn", "Leído automáticamente: confírmalo"], baja: ["warn", "Solo en buscador: confírmalo"] };
+function findingsView(evs) {
+  if (!evs?.length) return h("div", { class: "empty" }, "La investigación no registró hallazgos para este prospecto.");
+  return h("ul", { class: "findings" }, evs.map((e) => { const [tone, label] = CONF[e.confianza] || ["neutral", "Aún no verificado"];
+    return h("li", {}, h("div", { class: "f-top" }, h("strong", {}, SENAL[e.senal] || "Hallazgo"), h("span", { class: `badge ${tone}` }, tone === "ok" ? `✓ ${label}` : label)),
+      h("div", {}, e.observacion), h("small", { class: "faint" }, e.url ? h("a", { href: e.url, target: "_blank", rel: "noopener noreferrer" }, `Visto en ${sourceName(e.url)}`) : "Sin enlace", e.fecha ? ` · ${relDate(e.fecha)}` : "")); }));
+}
+// Lo que el CRM ya comprobó por su cuenta (palomita) y lo que solo una persona puede confirmar.
+function crmChecks(b, L) {
+  const c = []; const comp = b.meta.compliance || ""; const canal = b.meta.canal || L.canal_preferido;
+  c.push(L.opt_out === "true" ? ["bad", "Pidió no recibir mensajes: no se le puede escribir."] : ["ok", "No ha pedido la baja ni está en la lista de exclusión."]);
+  c.push(comp.startsWith("aprobado") ? ["ok", "La revisión de cumplimiento lo aprobó."] : comp.startsWith("bloq") ? ["bad", "La revisión de cumplimiento lo bloqueó: lee las observaciones abajo."] : ["warn", "La revisión de cumplimiento dejó observaciones: léelas abajo."]);
+  if (canal === "whatsapp") c.push(L.whatsapp_publico ? ["ok", `El negocio publica este WhatsApp: ${L.whatsapp_publico}.`] : ["bad", "No hay un WhatsApp publicado por el negocio."]);
+  else if (canal === "email") c.push(L.email_publico ? ["ok", `El negocio publica este correo: ${L.email_publico}.`] : ["bad", "No hay un correo publicado por el negocio."]);
+  else if (canal === "telefono") c.push(L.telefono_publico ? ["ok", `El negocio publica este teléfono: ${L.telefono_publico}.`] : ["bad", "No hay un teléfono publicado por el negocio."]);
+  else c.push(["warn", `Se manda por ${CANAL[canal] || canal}: confirma que la cuenta es del negocio.`]);
+  const ev = b.evidencias || []; const pend = ev.filter((e) => e.confianza !== "alta");
+  c.push(!ev.length ? ["warn", "No hay hallazgos registrados: revisa el mensaje con cuidado."] : !pend.length ? ["ok", "Todos los hallazgos ya se vieron en navegador."]
+    : ["warn", `${pend.length} de ${ev.length} hallazgo${ev.length === 1 ? "" : "s"} se leyó automáticamente: ábrelo y confírmalo antes de enviar.`]);
+  const manual = (b.verificacion || "").split("\n").map((l) => l.replace(/^\s*(\d+\.|[-*])\s*/, "").trim()).filter((l) => l && !/supresi|baja ni|^Envío manual/i.test(l));
+  return { c, manual };
+}
+function checksView(b, L) {
+  const { c, manual } = crmChecks(b, L);
+  return h("div", { class: "checks" },
+    h("div", { class: "checks-col" }, h("strong", {}, "Lo que el CRM ya revisó"), h("ul", {}, c.map(([tone, t]) => h("li", { class: `chk ${tone}` }, h("span", { class: "chk-i" }, tone === "ok" ? "✓" : tone === "bad" ? "✕" : "!"), t)))),
+    manual.length ? h("div", { class: "checks-col" }, h("strong", {}, "Confírmalo tú antes de enviar"), h("ul", {}, manual.map((t) => h("li", { class: "chk todo" }, h("span", { class: "chk-i" }, "○"), md(humanize(t)))))) : null);
+}
+
 views.mensajes = async (v, param) => {
-  let all = (await api("/api/drafts")).borradores;
+  const [dr, td] = await Promise.all([api("/api/drafts"), api("/api/today").catch(() => null)]);
+  let all = dr.borradores; let aprobadosHoy = td?.racha?.aprobados_hoy || 0;
   const count = (g) => all.filter((b) => draftGroup(b) === g).length;
   let tab = param ? (draftGroup(all.find((b) => b.lead_id === param) || {}) || "todos") : count("pendientes") ? "pendientes" : count("enviar") ? "enviar" : "todos";
   if (tab === "otros") tab = "todos";
   let sel = param ? all.find((b) => b.lead_id === param)?.archivo : null;
+  const F = { canal: "todos", clase: "todas", min: 0 }; const marked = new Set();
   const tabs = h("div", { class: "seg", role: "tablist", "aria-label": "Filtrar borradores" });
+  const filters = h("div", { class: "rv-filters" });
+  const stats = h("div", { class: "rv-stats" });
   const listEl = h("ul", { class: "rv-list", role: "listbox", "aria-label": "Borradores" });
+  const batch = h("div", { class: "rv-batch" });
   const detail = h("section", { class: "rv-detail", "aria-live": "polite" });
-  const shown = () => all.filter((b) => tab === "todos" || draftGroup(b) === tab);
+  const canalKey = (b) => { const c = b.meta.canal || b.lead?.canal_preferido; return ["whatsapp", "facebook_messenger", "email"].includes(c) ? c : "otro"; };
+  const shown = () => all.filter((b) => (tab === "todos" || draftGroup(b) === tab) && (F.canal === "todos" || canalKey(b) === F.canal)
+      && (F.clase === "todas" || b.lead?.clasificacion === F.clase) && Number(b.lead?.puntaje_total || 0) >= F.min)
+    .sort((a, b) => Number(b.lead?.puntaje_total || 0) - Number(a.lead?.puntaje_total || 0));
   async function refresh(keepIndex) {
     const idx = shown().findIndex((b) => b.archivo === sel);
     all = (await api("/api/drafts")).borradores; refreshCounts();
@@ -678,139 +1033,339 @@ views.mensajes = async (v, param) => {
     if (focusDetail && window.matchMedia?.("(max-width: 1100px)").matches) detail.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
   function move(step) { const list = shown(); const i = list.findIndex((b) => b.archivo === sel); const n = list[Math.min(list.length - 1, Math.max(0, i + step))]; if (n) select(n.archivo); }
+  // Aprobar en un clic: queda registrado a nombre de la persona de la sesión y se pasa al siguiente. No envía nada.
+  async function approveNow(L, after) {
+    if (!isWorker() && !who() && !(await askName())) return;
+    try { await api(`/api/leads/${L.lead_id}/approve`, { aprobado_por: isWorker() ? SESSION.nombre : who() }); aprobadosHoy++; marked.delete(L.lead_id); toast(`Aprobado: ${L.nombre_negocio}. Nada fue enviado.`, "ok"); after(); }
+    catch (e) { toast(e.message, "bad"); }
+  }
+  async function approveMarked() {
+    const items = all.filter((b) => marked.has(b.lead_id) && draftGroup(b) === "pendientes" && !(b.meta.compliance || "").startsWith("bloq"));
+    if (!items.length) return toast("No hay mensajes marcados que se puedan aprobar.", "bad");
+    if (!isWorker() && !who() && !(await askName())) return;
+    const ok = await modal({ title: `Aprobar ${items.length} mensaje${items.length === 1 ? "" : "s"}`, text: `${items.map((b) => b.lead.nombre_negocio).join(", ")}. Quedan listos para que una persona los envíe uno por uno desde su cuenta. No se envía nada.`,
+      checks: ["Ya revisé cada uno de estos mensajes."], confirm: "Aprobar los marcados" });
+    if (!ok) return; let n = 0;
+    for (const b of items) { try { await api(`/api/leads/${b.lead_id}/approve`, { aprobado_por: isWorker() ? SESSION.nombre : who() }); n++; aprobadosHoy++; marked.delete(b.lead_id); } catch (e) { toast(`${b.lead.nombre_negocio}: ${e.message}`, "bad"); } }
+    toast(`${n} aprobado${n === 1 ? "" : "s"}. Nada fue enviado.`, "ok"); refresh();
+  }
+  const chip = (label, on, onclick) => h("button", { class: `chip${on ? " active" : ""}`, onclick }, label);
   function draw() {
     const list = shown();
     if (!list.find((b) => b.archivo === sel)) sel = list[0]?.archivo || null;
-    tabs.replaceChildren(...[["pendientes", "Por aprobar"], ["enviar", "Por enviar"], ["todos", "Todos"]].map(([k, l]) =>
+    stats.replaceChildren(h("span", {}, h("strong", {}, count("pendientes")), " por aprobar"), h("span", {}, h("strong", {}, count("enviar")), " listos para enviar"),
+      h("span", { class: "rv-today" }, h("strong", {}, aprobadosHoy), ` aprobado${aprobadosHoy === 1 ? "" : "s"} hoy`));
+    tabs.replaceChildren(...[["pendientes", "Por aprobar"], ["enviar", "Listos para enviar"], ["todos", "Todos"]].map(([k, l]) =>
       h("button", { role: "tab", "aria-selected": String(tab === k), class: tab === k ? "active" : "", onclick: () => { tab = k; sel = null; draw(); } }, `${l} (${k === "todos" ? all.length : count(k)})`)));
-    listEl.replaceChildren(...list.map((b) => { const L = b.lead || {}; const g = draftGroup(b);
-      return h("li", { role: "option", tabindex: "0", "aria-selected": String(b.archivo === sel), class: `rv-item ${b.archivo === sel ? "on" : ""}`,
+    filters.replaceChildren(
+      h("div", { class: "chips" }, [["todos", "Todos los canales"], ["whatsapp", "WhatsApp"], ["facebook_messenger", "Messenger"], ["email", "Correo"], ["otro", "Otro"]].map(([k, l]) => chip(l, F.canal === k, () => { F.canal = k; draw(); }))),
+      h("div", { class: "chips" }, [["todas", "Todas las clases"], ["A", "A"], ["B", "B"], ["C", "C"]].map(([k, l]) => chip(l, F.clase === k, () => { F.clase = k; draw(); })),
+        h("select", { class: "input sm", "aria-label": "Puntos mínimos", onchange: (e) => { F.min = Number(e.target.value); draw(); } },
+          [0, 50, 60, 70, 80].map((n) => h("option", { value: n, selected: F.min === n }, n ? `${n}+ pts` : "Cualquier puntaje")))));
+    listEl.replaceChildren(...list.map((b) => { const L = b.lead || {}; const g = draftGroup(b); const prob = problemOf(L);
+      return h("li", { role: "option", tabindex: "0", "aria-selected": String(b.archivo === sel), class: `rv-item rich ${b.archivo === sel ? "on" : ""}`,
         onclick: () => select(b.archivo, true), onkeydown: (e) => e.key === "Enter" && select(b.archivo, true) },
-        h("span", { class: `rv-dot ${g}` }), h("span", { class: "rv-main" }, h("strong", {}, L.nombre_negocio || b.lead_id), h("small", {}, [L.ciudad, CANAL[b.meta.canal] || b.meta.canal].filter(Boolean).join(" · "))),
-        badgeClass(L.clasificacion)); }));
+        g === "pendientes" ? h("input", { type: "checkbox", class: "rv-mark", title: "Marcar como revisado para aprobar en lote", "aria-label": `Marcar ${L.nombre_negocio}`, checked: marked.has(b.lead_id),
+          onclick: (e) => { e.stopPropagation(); e.target.checked ? marked.add(b.lead_id) : marked.delete(b.lead_id); drawBatch(); } }) : h("span", { class: `rv-dot ${g}` }),
+        h("span", { class: "rv-main" }, h("span", { class: "rv-line" }, h("strong", {}, L.nombre_negocio || b.lead_id), badgeClass(L.clasificacion), h("span", { class: "faint" }, `${L.puntaje_total || 0} pts · ${CANAL[b.meta.canal] || b.meta.canal || "—"}`)),
+          prob ? h("small", { class: "rv-prob" }, prob) : null, h("small", { class: "rv-prev" }, preview(b.mensaje, 160)))); }));
+    if (!list.length) listEl.append(h("li", { class: "empty" }, "Ningún mensaje con estos filtros."));
+    drawBatch();
     const b = all.find((x) => x.archivo === sel);
     if (!b) { detail.replaceChildren(h("div", { class: "card" }, emptyState(tab === "pendientes" ? "Nada por aprobar" : tab === "enviar" ? "Nada por enviar" : "Sin borradores",
-      tab === "pendientes" ? "Todos los borradores están revisados. Los nuevos aparecerán aquí." : tab === "enviar" ? "Cuando apruebes un mensaje, aquí lo copias y registras el envío." : "Cuando Claude prepare mensajes para leads A y B, aparecerán aquí.",
+      tab === "pendientes" ? "Ya revisaste todo. Los nuevos aparecerán aquí." : tab === "enviar" ? "Cuando apruebes un mensaje, aquí lo copias y registras el envío." : "Cuando Claude prepare mensajes para prospectos A y B, aparecerán aquí.",
       h("a", { class: "btn", href: "#/hoy" }, "Ir a Hoy")))); return; }
     const L = b.lead || {}; const g = draftGroup(b); const i = list.indexOf(b);
-    const comp = (b.meta.compliance || "").replace("_", " ");
+    const blocked = (b.meta.compliance || "").startsWith("bloq");
     const text = [b.asunto && !/^No aplica/.test(b.asunto) ? `Asunto: ${b.asunto}` : "", b.mensaje].filter(Boolean).join("\n\n");
     const after = () => refresh(i);
     const actions = g === "pendientes"
-      ? [h("button", { class: "btn primary", onclick: () => approveLead(L, after) }, icon("check"), "Aprobar para uso humano", h("kbd", {}, "A")),
+      ? [h("button", { class: "btn primary", disabled: blocked, title: blocked ? "Cumplimiento lo bloqueó" : "", onclick: () => approveNow(L, after) }, icon("check"), "Aprobar y pasar al siguiente", h("kbd", {}, "A")),
          h("button", { class: "btn", onclick: () => requestChanges(L, after) }, "Pedir cambios", h("kbd", {}, "C")),
          h("button", { class: "btn ghost", onclick: () => copyText(text, "Mensaje copiado.") }, "Copiar")]
       : g === "enviar"
       ? [sendableDraft(L, b) ? h("button", { class: "btn primary", onclick: () => openWhatsApp(L, b) }, "Abrir en WhatsApp") : null,
          h("button", { class: `btn ${sendableDraft(L, b) ? "" : "primary"}`, onclick: () => copyText(text, "Mensaje copiado. Recuerda: lo envía una persona desde su cuenta.") }, "Copiar mensaje"),
-         h("button", { class: "btn", onclick: () => markSent(L, after) }, icon("check"), "Marcar como enviado")]
+         h("button", { class: "btn", onclick: () => markSent(L, after) }, icon("check"), "Ya lo envié")]
       : [h("button", { class: "btn", onclick: () => copyText(text, "Mensaje copiado.") }, "Copiar")];
     detail.replaceChildren(h("div", { class: "card rv-card" },
       h("div", { class: "rv-head" },
         h("div", { class: "rv-title" }, h("a", { href: `#/prospectos/${b.lead_id}` }, h("h2", {}, L.nombre_negocio || b.lead_id)),
           h("div", { class: "row rv-meta" }, badgeClass(L.clasificacion), L.puntaje_total ? h("span", { class: "muted" }, `${L.puntaje_total} pts`) : null, L.ciudad ? h("span", { class: "muted" }, L.ciudad) : null,
-            h("span", { class: "badge info" }, CANAL[b.meta.canal] || b.meta.canal || "—"),
-            h("span", { class: `badge ${comp.startsWith("aprobado") ? "ok" : comp.startsWith("bloq") ? "bad" : "warn"}` }, comp.startsWith("aprobado") ? "Cumplimiento OK" : comp.startsWith("bloq") ? "Bloqueado por cumplimiento" : `Cumplimiento: ${comp || "—"}`))),
+            h("span", { class: "badge info" }, CANAL[b.meta.canal] || b.meta.canal || "—"))),
         h("div", { class: "rv-nav" }, h("span", { class: "faint" }, `${i + 1} de ${list.length}`),
           h("button", { class: "btn ghost icon-btn", "aria-label": "Anterior (K)", title: "Anterior (K)", disabled: i <= 0, onclick: () => move(-1) }, "‹"),
           h("button", { class: "btn ghost icon-btn", "aria-label": "Siguiente (J)", title: "Siguiente (J)", disabled: i >= list.length - 1, onclick: () => move(1) }, "›"))),
       contactChips(L),
-      b.verificacion && g !== "otros" ? h("div", { class: "verify" }, h("strong", {}, g === "pendientes" ? "Antes de aprobar, verifica" : "Antes de enviar, verifica"), md(b.verificacion)) : null,
-      b.aviso ? md(b.aviso) : null,
+      h("div", { class: "rv-block" }, h("h3", {}, "Qué encontró la investigación"), findingsView(b.evidencias)),
       b.asunto ? h("div", { class: "muted rv-subject" }, h("strong", {}, "Asunto: "), b.asunto) : null,
       h("div", { class: "message" }, b.mensaje || "(sin mensaje)"),
       h("div", { class: "rv-actions" }, actions),
-      b.notas ? h("details", { open: true }, h("summary", {}, "Notas para quien aprueba"), md(b.notas)) : null,
-      h("details", {}, h("summary", {}, "Justificación y trazabilidad"), md(b.trazabilidad)),
-      b.cumplimiento ? h("details", {}, h("summary", {}, "Observaciones de cumplimiento"), md(b.cumplimiento)) : null,
+      g !== "otros" ? checksView(b, L) : null,
+      b.aviso ? md(humanize(b.aviso)) : null,
+      b.auditoria ? h("details", {}, h("summary", {}, "Diagnóstico para enviar si acepta"), auditView(b.auditoria)) : null,
+      b.notas ? h("details", {}, h("summary", {}, "Notas para quien aprueba"), md(humanize(b.notas))) : null,
+      h("details", {}, h("summary", {}, "De dónde sale cada frase del mensaje"), md(b.trazabilidad)),
+      b.cumplimiento ? h("details", { open: blocked }, h("summary", {}, "Observaciones de cumplimiento"), md(humanize(b.cumplimiento))) : null,
       b.historial ? h("details", {}, h("summary", {}, "Historial del borrador"), md(b.historial)) : null));
+  }
+  function drawBatch() {
+    batch.replaceChildren(...(tab === "pendientes" && marked.size ? [h("span", {}, `${marked.size} marcado${marked.size === 1 ? "" : "s"}`),
+      h("button", { class: "btn sm primary", onclick: approveMarked }, `Aprobar los ${marked.size} marcados`), h("button", { class: "btn sm ghost", onclick: () => { marked.clear(); draw(); } }, "Quitar marcas")] : []));
+    batch.hidden = !(tab === "pendientes" && marked.size);
   }
   VIEW_KEYDOWN = (e) => {
     const b = all.find((x) => x.archivo === sel); const g = b && draftGroup(b);
     if (e.key === "j" || e.key === "J") { e.preventDefault(); move(1); }
     else if (e.key === "k" || e.key === "K") { e.preventDefault(); move(-1); }
-    else if ((e.key === "a" || e.key === "A") && g === "pendientes") { e.preventDefault(); approveLead(b.lead, () => refresh()); }
+    else if ((e.key === "a" || e.key === "A") && g === "pendientes" && !(b.meta.compliance || "").startsWith("bloq")) { e.preventDefault(); approveNow(b.lead, () => refresh(shown().indexOf(b))); }
     else if ((e.key === "c" || e.key === "C") && g === "pendientes") { e.preventDefault(); requestChanges(b.lead, () => refresh()); }
   };
   v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Aprobar mensajes"),
-      h("p", {}, "Revisa, aprueba y registra el envío. Aprobar no envía nada: una persona lo manda desde su propia cuenta.")), tabs),
-    h("div", { class: "review" }, h("div", { class: "card flat rv-side" }, listEl, h("div", { class: "rv-keys faint" }, h("kbd", {}, "J"), h("kbd", {}, "K"), " moverse · ", h("kbd", {}, "A"), " aprobar · ", h("kbd", {}, "C"), " cambios")), detail));
+      h("p", {}, "Aprobar no envía nada: tú lo mandas desde tu cuenta."), stats), tabs),
+    filters,
+    h("div", { class: "review" }, h("div", { class: "card flat rv-side" }, batch, listEl, h("div", { class: "rv-keys faint" }, h("kbd", {}, "J"), h("kbd", {}, "K"), " moverse · ", h("kbd", {}, "A"), " aprobar · ", h("kbd", {}, "C"), " cambios")), detail));
   draw();
 };
 
-// ---------------------------------------------------------------- Hoy: una sola cola de trabajo ordenada por urgencia
+// ---------------------------------------------------------------- Hoy: la misión del día (qué hago ahora)
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"], MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const prettyDate = (ymd) => { const d = new Date(`${ymd}T12:00:00Z`); return `${DIAS[d.getUTCDay()]} ${d.getUTCDate()} de ${MESES[d.getUTCMonth()]}`; };
+const dayDiff = (ymd) => Math.round((Date.parse(`${ymd}T12:00:00Z`) - Date.parse(`${todayStr()}T12:00:00Z`)) / 864e5);
+const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// El servidor agrega « · AAAA-MM-DD» al texto de la próxima acción; aquí se quita para no mostrar (ni guardar) la fecha dos veces.
+const plainAction = (s) => String(s || "").replace(/(\s·\s\d{4}-\d{2}-\d{2})+$/, "");
+// Fecha en palabras: «hoy», «mañana», «hace 3 días», «el viernes».
+function relDate(ymd) {
+  if (!ymd) return "sin fecha";
+  const n = dayDiff(ymd.slice(0, 10));
+  if (n === 0) return "hoy"; if (n === 1) return "mañana"; if (n === -1) return "ayer";
+  if (n < 0) return `hace ${-n} días`;
+  if (n < 7) return `el ${DIAS[new Date(`${ymd.slice(0, 10)}T12:00:00Z`).getUTCDay()]}`;
+  return prettyDate(ymd.slice(0, 10));
+}
+const dueText = (ymd) => { const n = dayDiff(ymd); return n < 0 ? `venció ${relDate(ymd)}` : n === 0 ? "vence hoy" : `vence ${relDate(ymd)}`; };
+const problemOf = (L) => (L.senales_oportunidad || "").split(";").filter(Boolean).slice(0, 2).map((x) => SENAL[x] || x).join(" · ");
+const preview = (txt, n = 140) => { const s = (txt || "").replace(/\s+/g, " ").trim(); return s.length > n ? `${s.slice(0, n).replace(/\s\S*$/, "")}…` : s; };
+
 views.hoy = async (v) => {
-  const [t, s] = await Promise.all([api("/api/today"), api("/api/summary").catch(() => null)]);
+  const [t, s, d] = await Promise.all([api("/api/today"), api("/api/summary").catch(() => null), api("/api/drafts").catch(() => ({ borradores: [] }))]);
   const reload = () => route();
   const open = (id) => () => (location.hash = `#/prospectos/${id}`);
   const B = (label, onclick, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: (e) => { e.stopPropagation(); onclick(); } }, label);
-  const groups = [
-    { title: "Vencidas", tone: "bad", items: t.acciones.filter((x) => x.vencido), sub: (x) => `${x.accion || "Sin acción"} · vencía el ${x.fecha}`,
-      act: (x) => [B("Reprogramar", () => editNext(x, reload), "primary")] },
-    { title: "Aprobados por enviar", tone: "ok", items: t.por_enviar, sub: (x) => `Mensaje aprobado · ${CANAL[x.canal_preferido] || x.canal_preferido || "canal por definir"}`,
-      act: (x) => [B("Ver mensaje", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary"), B("Marcar enviado", () => markSent(x, reload))] },
-    { title: "Acciones de hoy", tone: "accent", items: t.acciones.filter((x) => !x.vencido), sub: (x) => x.accion || "Sin acción",
-      act: (x) => [B("Actualizar", () => editNext(x, reload), "primary")] },
-    { title: "Seguimientos de hoy", tone: "accent", items: t.seguimientos.map((f) => ({ ...f, nombre_negocio: f.negocio })), sub: (f) => `FU${f.numero_seguimiento} por ${CANAL[f.canal] || f.canal}${f.vencido ? ` · vencía el ${f.fecha_programada}` : ""}`,
-      act: () => [B("Ir a Seguimientos", () => (location.hash = "#/seguimientos"))] },
-    { title: "Por aprobar", tone: "warn", items: t.por_aprobar, sub: (x) => `Clase ${x.clasificacion} · ${x.puntaje_total} pts${x.ciudad ? ` · ${x.ciudad}` : ""}`,
-      act: (x) => [B("Revisar", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary")] },
-    { title: "Sin próxima acción", tone: "bad", items: t.sin_accion, sub: () => "Define qué sigue y cuándo para que no se olvide",
-      act: (x) => [B("Definir", () => editNext(x, reload), "primary")] },
-  ].filter((g) => g.items.length);
-  const total = groups.reduce((n, g) => n + g.items.length, 0), venc = (groups.find((g) => g.title === "Vencidas")?.items.length || 0);
-  const goal = s?.objetivo; const pct = goal ? Math.min(100, Math.round((100 * goal.hoy) / Math.max(1, goal.meta))) : 0;
-  const bar = h("div", { class: "meter-fill", style: `width:${pct}%` });
+  const msg = Object.fromEntries(d.borradores.map((b) => [b.lead_id, b.mensaje]));
+  const fuItem = (x) => ({ lead_id: x.lead_id, negocio: x.nombre_negocio, canal: x.canal_preferido, ciudad: x.ciudad, enviados: x.enviados || 0, fecha: x.fecha, vencido: x.vencido, estado: x.estado_pipeline, accion: x.accion });
+  const nextStepOf = (x) => (x.estado_pipeline === "contactado" ? fuPlan(x.canal_preferido)[x.enviados || 0] || 0 : null);
+  const whatText = (x) => { const st = nextStepOf(x); return st === null ? plainAction(x.accion) || "Sin acción" : st ? `Toca: ${stepName(x.canal_preferido, st)} por ${CANAL[x.canal_preferido] || x.canal_preferido}` : "Ya se mandaron todos los seguimientos: ciérralo"; };
+  const fuActs = (x) => { const st = nextStepOf(x);
+    if (st) return [B("Ya lo envié", () => fuMarkSent(fuItem(x), st, fuPlan(x.canal_preferido), reload), "primary"), B("Ver texto", () => (location.hash = "#/seguimientos")), B("Reprogramar", () => editNext(x, reload))];
+    if (st === 0) return [B("Cerrar como perdido", () => fuClose(fuItem(x), reload), "danger"), B("Reprogramar", () => editNext(x, reload))];
+    return [B("Reprogramar", () => editNext(x, reload), "primary"), B("Abrir", open(x.lead_id))]; };
+  const vencidos = t.acciones.filter((x) => x.vencido); const deHoy = t.acciones.filter((x) => !x.vencido);
+  const aprobar = t.por_aprobar.slice().sort((a, b) => Number(b.puntaje_total || 0) - Number(a.puntaje_total || 0));
+
+  // Meta, racha y avance del día
+  const goal = s?.objetivo, r = t.racha || { dias: 0, hoy_activo: false, aprobados_hoy: 0, enviados_hoy: 0 };
+  const pct = goal ? Math.min(100, Math.round((100 * goal.hoy) / Math.max(1, goal.meta))) : 0;
+  const done = goal && goal.hoy >= goal.meta;
+  const mission = h("div", { class: "card mission" },
+    goal ? h("div", { class: "mission-goal" },
+      h("div", { class: "goal-label" }, done ? `Meta del día cumplida: ${goal.hoy} de ${goal.meta}` : `Llevas ${goal.hoy} de ${goal.meta} prospectos calificados hoy`),
+      h("div", { class: `meter big${done ? " done" : ""}`, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(goal.meta), "aria-valuenow": String(goal.hoy), "aria-label": "Avance de la meta diaria" }, h("div", { class: "meter-fill", style: `width:${pct}%` })),
+      h("div", { class: "faint" }, done ? "Excelente. Lo que sigue suma para mañana." : `Faltan ${goal.meta - goal.hoy}. Pídele a Claude más prospectos desde la terminal.`)) : null,
+    h("div", { class: "mission-stats" },
+      h("div", { class: `streak${r.dias ? " on" : ""}` }, h("strong", {}, r.dias), h("span", {}, r.dias === 1 ? "día seguido" : "días seguidos"),
+        h("small", {}, r.hoy_activo ? "Hoy ya cuenta." : r.dias ? "Aprueba o envía algo hoy para no perderla." : "Aprueba o envía algo hoy para empezar tu racha.")),
+      h("div", { class: "mini-stat" }, h("strong", {}, r.aprobados_hoy), h("span", {}, "aprobados hoy")),
+      h("div", { class: "mini-stat" }, h("strong", {}, r.enviados_hoy), h("span", {}, "enviados hoy"))));
+
+  // Celebraciones: primeros logros y meta del día, una sola vez cada uno (se recuerdan en este navegador).
+  const seen = (() => { try { return new Set(JSON.parse(localStorage.getItem("ww-hitos") || "[]")); } catch { return new Set(); } })();
+  const markSeen = (k) => { seen.add(k); try { localStorage.setItem("ww-hitos", JSON.stringify([...seen])); } catch {} };
+  const H = t.hitos || {};
+  const party = [
+    H.primera_respuesta && ["primera_respuesta", "¡Primera respuesta de un prospecto!", `${H.primera_respuesta.negocio} te contestó. Así empieza todo: respóndele pronto.`, H.primera_respuesta.lead_id],
+    H.primera_oportunidad && ["primera_oportunidad", "¡Tu primera oportunidad!", `${H.primera_oportunidad.negocio} ya avanzó a Oportunidad. Va en serio.`, H.primera_oportunidad.lead_id],
+    H.primer_ganado && ["primer_ganado", "¡Primer cliente ganado!", `${H.primer_ganado.negocio} es tu primer cliente. Felicidades.`, H.primer_ganado.lead_id],
+    done && [`meta-${t.hoy}`, "Meta del día cumplida", `${goal.hoy} de ${goal.meta} prospectos calificados hoy.`, null],
+  ].filter((x) => x && !seen.has(x[0]));
+  const partyEl = party.length ? h("div", { class: "party-list" }, party.map(([k, title, text, id]) => { const el = h("div", { class: "card party", role: "status" },
+      h("div", { class: "party-icon", "aria-hidden": "true" }, "★"), h("div", { class: "party-body" }, h("strong", {}, title), h("div", { class: "muted" }, text)),
+      h("div", { class: "row" }, id ? h("a", { class: "btn sm", href: `#/prospectos/${id}` }, "Ver prospecto") : null, h("button", { class: "btn sm ghost", onclick: () => { markSeen(k); el.remove(); } }, "Cerrar")));
+    return el; })) : null;
+  // Tu semana: últimos 7 días contra los 7 anteriores.
+  const W = t.semana; const delta = (a, b) => (a > b ? h("span", { class: "up" }, `↑ ${a - b}`) : a < b ? h("span", { class: "down" }, `↓ ${b - a}`) : h("span", { class: "faint" }, "igual"));
+  const wk = W ? (() => { const a = W.actual, b = W.anterior; const better = a.contestaron + a.avanzaron > b.contestaron + b.avanzaron || (a.contestaron + a.avanzaron === b.contestaron + b.avanzaron && a.enviados > b.enviados);
+    const worse = a.enviados + a.contestaron < b.enviados + b.contestaron;
+    return h("div", { class: "card week" }, h("div", { class: "card-head" }, h("h3", {}, "Tu semana"), h("span", { class: "faint" }, "últimos 7 días contra los 7 anteriores")),
+      h("div", { class: "week-grid" }, [["enviados", "mensajes enviados"], ["aprobados", "aprobados"], ["contestaron", "contestaron"], ["avanzaron", "avanzaron a Oportunidad o más"]]
+        .map(([k, l]) => h("div", { class: "week-stat" }, h("strong", {}, a[k]), h("span", {}, l), delta(a[k], b[k])))),
+      h("p", { class: "week-note" }, better ? "Vas mejorando respecto a la semana pasada. Sigue así." : worse ? "Esta semana va más lenta que la anterior. Un empujón hoy cuenta." : "Vas al mismo ritmo que la semana pasada.")); })() : null;
+
+  // Empieza por aquí: máximo 3 acciones
+  const starts = [];
+  if (aprobar[0]) { const x = aprobar[0]; starts.push({ n: "Aprueba el mensaje con más puntos", who: x.nombre_negocio, sub: [`Clase ${x.clasificacion} · ${x.puntaje_total} pts`, CANAL[x.canal_preferido], problemOf(x)].filter(Boolean).join(" · "),
+    acts: [B("Revisar y aprobar", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary")] }); }
+  const oldest = vencidos.find((x) => x.estado_pipeline === "contactado") || vencidos[0];
+  if (oldest) starts.push({ n: "Atiende el seguimiento más atrasado", who: oldest.nombre_negocio, sub: `${dueText(oldest.fecha)} · ${whatText(oldest)}`, acts: fuActs(oldest).slice(0, 2) });
+  if (s?.kpis?.en_revision) starts.push({ n: "Revisa la investigación lista", who: `${s.kpis.en_revision} candidato${s.kpis.en_revision === 1 ? "" : "s"} por revisar`, sub: "Decide cuáles se registran como prospectos.", acts: [B("Revisar candidatos", () => (location.hash = "#/investigacion"), "primary")] });
+  else if (t.por_enviar.length) starts.push({ n: "Envía lo que ya aprobaste", who: `${t.por_enviar.length} mensaje${t.por_enviar.length === 1 ? "" : "s"} aprobado${t.por_enviar.length === 1 ? "" : "s"}`, sub: "Mándalos desde tu WhatsApp o correo y márcalos como enviados.", acts: [B("Ver mensajes", () => (location.hash = "#/mensajes"), "primary")] });
+  const startEl = starts.length ? h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("h2", {}, "Empieza por aquí")),
+    h("div", { class: "start-grid" }, starts.slice(0, 3).map((x, i) => h("div", { class: "card start-card" }, h("span", { class: "start-n" }, i + 1), h("div", { class: "faint" }, x.n), h("strong", {}, x.who), h("small", { class: "muted" }, x.sub), h("div", { class: "row" }, x.acts)))))
+    : h("div", { class: "card" }, emptyState("Estás al día", "No hay nada urgente. Buen momento para pedirle a Claude nuevos prospectos.", h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/prospectos" }, "Ver prospectos"))));
+
+  const row = (x, sub, acts, extra) => h("div", { class: "q-row", tabindex: "0", role: "link", "aria-label": `Abrir ${x.nombre_negocio || x.lead_id}`, onclick: open(x.lead_id), onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(x.lead_id)() },
+    h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio || x.lead_id), h("small", {}, sub), extra || null), h("div", { class: "q-acts" }, acts));
+  const group = (title, tone, items, render, more) => items.length ? h("section", { class: "q-group", "aria-label": title },
+    h("div", { class: "q-head" }, h("span", { class: `q-dot ${tone}` }), h("h2", {}, title), h("span", { class: "q-count" }, items.length), more || null),
+    h("div", { class: "card flat q-list" }, items.map(render))) : null;
+
   v.append(
-    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Hoy"), h("p", {}, `${prettyDate(t.hoy)} · `,
-      total ? h("span", {}, `${total} pendiente${total === 1 ? "" : "s"}`, venc ? h("span", { class: "bad-text" }, ` · ${venc} vencida${venc === 1 ? "" : "s"}`) : null) : "estás al día")),
+    h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Hoy"), h("p", {}, `${prettyDate(t.hoy)} · `, vencidos.length ? h("span", { class: "bad-text" }, `${vencidos.length} vencido${vencidos.length === 1 ? "" : "s"}`) : "nada vencido")),
       h("button", { class: "btn hide-sm", onclick: () => openSearch() }, icon("search"), "Buscar prospecto")),
-    goal ? h("div", { class: "card goal-strip" },
-      h("div", { class: "goal-num" }, h("strong", {}, goal.hoy), h("span", {}, ` / ${goal.meta}`)),
-      h("div", { class: "goal-body" }, h("div", { class: "goal-label" }, "Calificados (A+B) registrados hoy"), h("div", { class: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(goal.meta), "aria-valuenow": String(goal.hoy), "aria-label": "Avance de la meta diaria" }, bar)),
-      h("div", { class: "goal-links" }, h("a", { href: "#/mensajes" }, `${s.kpis.pendientes_aprobacion || 0} por aprobar`), h("a", { href: "#/investigacion" }, `${s.kpis.en_revision || 0} en revisión`))) : null,
-    total ? h("div", { class: "queue" }, groups.map((g) => h("section", { class: "q-group", "aria-label": g.title },
-      h("div", { class: "q-head" }, h("span", { class: `q-dot ${g.tone}` }), h("h2", {}, g.title), h("span", { class: "q-count" }, g.items.length)),
-      h("div", { class: "card flat q-list" }, g.items.map((x) => h("div", { class: "q-row", tabindex: "0", role: "link", "aria-label": `Abrir ${x.nombre_negocio || x.lead_id}`,
-        onclick: open(x.lead_id), onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && open(x.lead_id)() },
-        h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio || x.lead_id), h("small", {}, g.sub(x))),
-        x.estado_pipeline ? h("span", { class: "q-state" }, stateEl(x.estado_pipeline)) : null,
-        h("div", { class: "q-acts" }, g.act(x))))))))
-      : h("div", { class: "card" }, emptyState("Estás al día", "No hay tareas para hoy. Buen momento para revisar candidatos o pedir una nueva búsqueda de prospectos.",
-        h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/investigacion" }, "Revisar candidatos"), h("a", { class: "btn", href: "#/prospectos" }, "Ver prospectos")))),
+    partyEl, mission, startEl, wk,
+    group("Vencidos", "bad", vencidos, (x) => row(x, `${dueText(x.fecha)} · ${whatText(x)}`, fuActs(x))),
+    group("Para hoy", "accent", deHoy, (x) => row(x, whatText(x), fuActs(x))),
+    group("Aprobados por enviar", "ok", t.por_enviar, (x) => row(x, `Listo para mandar por ${CANAL[x.canal_preferido] || x.canal_preferido || "canal por definir"}`,
+      [B("Ver mensaje", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary"), B("Ya lo envié", () => markSent(x, reload))])),
+    group("Por aprobar", "warn", aprobar.slice(0, 10), (x) => row(x, [badgeClass(x.clasificacion), ` ${x.puntaje_total} pts · ${CANAL[x.canal_preferido] || x.canal_preferido || "—"}`, problemOf(x) ? ` · ${problemOf(x)}` : ""],
+      [B("Revisar", () => (location.hash = `#/mensajes/${x.lead_id}`), "primary")], msg[x.lead_id] ? h("span", { class: "q-preview" }, `«${preview(msg[x.lead_id])}»`) : null),
+      aprobar.length > 10 ? h("a", { class: "q-more", href: "#/mensajes" }, `Ver los ${aprobar.length}`) : null),
+    group("Sin próxima acción", "bad", t.sin_accion, (x) => row(x, "Define qué sigue y cuándo para que no se te olvide", [B("Definir", () => editNext(x, reload), "primary")])),
     h("section", { class: "q-group" }, h("div", { class: "q-head" }, h("span", { class: "q-dot muted" }), h("h2", {}, "Próximos 7 días"), h("span", { class: "q-count" }, t.proximos.length)),
       t.proximos.length ? h("div", { class: "card flat q-list" }, t.proximos.map((x) => h("div", { class: "q-row", tabindex: "0", role: "link", onclick: open(x.lead_id), onkeydown: (e) => e.key === "Enter" && open(x.lead_id)() },
-        h("span", { class: "q-date" }, prettyDate(x.fecha).replace(/ de \S+$/, "")), h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio), h("small", {}, x.accion)), h("span", { class: "q-state" }, stateEl(x.estado_pipeline)))))
+        h("span", { class: "q-date" }, relDate(x.fecha)), h("div", { class: "q-main" }, h("strong", {}, x.nombre_negocio), h("small", {}, whatText(x))), h("span", { class: "q-state" }, stateEl(x.estado_pipeline)))))
         : h("div", { class: "card" }, emptyState("Nada programado", "Ningún prospecto tiene acciones en los próximos 7 días."))));
 };
 
+// ---------------------------------------------------------------- Seguimientos: a quién escribirle hoy, qué decirle y registrar que ya se envió
+// Pasos según policies/contact-cadence.md §1: correo/formulario FU1–FU3; WhatsApp y DM solo FU1 y FU3; teléfono, una segunda llamada.
+const FU_NAME = { 1: "Recordatorio", 2: "Pregunta", 3: "Despedida" };
+const FU_DAY = { 1: 3, 2: 7, 3: 14 };
+const isChat = (c) => ["whatsapp", "instagram_dm", "facebook_messenger"].includes(c);
+const fuPlan = (c) => (c === "telefono" ? [1] : isChat(c) ? [1, 3] : [1, 2, 3]);
+const stepName = (c, n) => (c === "telefono" ? "Segunda llamada" : FU_NAME[n]);
+// Divide follow-up-messages.md por secciones «## » y elige el texto del paso y canal.
+function fuSections(text) {
+  const out = {}; let key = null;
+  for (const line of (text || "").split("\n")) {
+    const m = line.match(/^## (.*)/);
+    if (m) { key = m[1]; out[key] = []; } else if (key) out[key].push(line);
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.join("\n").trim()]));
+}
+function fuText(secs, canal, n) {
+  const k = Object.keys(secs).find((x) => (canal === "telefono" ? x.startsWith("Llamadas") : x.startsWith(`FU${n} `)));
+  if (!k) return "";
+  const body = secs[k]; if (canal === "telefono" || !body.includes("### ")) return body;
+  const parts = body.split(/^(?=### )/m); const want = isChat(canal) ? /whatsapp|dm/i : /email|formulario/i;
+  const pick = parts.find((p) => /^### /.test(p) && want.test(p.split("\n")[0])) || parts[0];
+  const intro = parts[0].startsWith("### ") ? "" : parts[0];
+  return `${intro}\n${pick.replace(/^### .*\n/, "")}`.trim();
+}
+
+async function fuMarkSent(a, step, plan, after) {
+  if (!isWorker() && !who() && !(await askName())) return;
+  const persona = isWorker() ? SESSION.nombre : who();
+  const next = plan[plan.indexOf(step) + 1];
+  const gap = next ? FU_DAY[next] - FU_DAY[step] : 2;
+  const fecha0 = addBizDays(todayStr(), gap);
+  const accion = next ? `Enviar seguimiento ${next} (${FU_NAME[next]}) si no responde` : "Cerrar como perdido (sin respuesta) si no contesta";
+  const r = await modal({ title: `Ya envié: ${stepName(a.canal, step)}`,
+    text: `${a.negocio}: registra que una persona ya lo envió desde su cuenta (el CRM no envía nada).\n\n`
+      + (next ? `Te propongo programar la ${FU_NAME[next]} para dentro de ${gap} días hábiles (${relDate(fecha0)}). Cambia la fecha si quieres.`
+              : `Era el último seguimiento. Si no contesta, te recuerdo cerrarlo ${relDate(fecha0)}.`),
+    fields: [{ name: "canal", label: "Canal por el que se envió", type: "select", value: CANALES.includes(a.canal) ? a.canal : "whatsapp", options: CANALES.map((v) => ({ value: v, label: CANAL[v] || v })) },
+      { name: "resumen", label: "Resumen (sin datos sensibles)", type: "textarea", required: true, value: `${stepName(a.canal, step)} (FU${step}) enviado por ${persona}.` },
+      { name: "fecha", label: next ? `Fecha de la ${FU_NAME[next]}` : "Fecha para cerrarlo si no contesta", type: "date", required: true, value: fecha0 }],
+    checks: ["Confirmo que una persona ya lo envió y que el prospecto no pidió la baja."], confirm: next ? `Registrar y programar ${FU_NAME[next]}` : "Registrar envío" });
+  if (!r) return;
+  try { await api(`/api/leads/${a.lead_id}/interaction`, { direccion: "saliente", tipo: a.canal === "telefono" ? "llamada" : "seguimiento", canal: r.canal, resumen: r.resumen }); }
+  catch (e) { return toast(e.message, "bad"); }
+  try { await api(`/api/leads/${a.lead_id}/next`, { proxima_accion: accion, proximo_seguimiento: r.fecha, nota: `FU${step} registrado desde Seguimientos` });
+    toast(next ? `Listo. ${FU_NAME[next]} programada ${relDate(r.fecha)}.` : `Listo. Si no contesta, lo cierras ${relDate(r.fecha)}.`, "ok"); }
+  catch (e) { toast(`El envío quedó registrado, pero no se pudo guardar la fecha: ${e.message}. Ajústala desde la ficha.`, "bad"); }
+  after();
+}
+async function fuClose(a, after) {
+  const ok = await modal({ title: `Cerrar ${a.negocio}`, text: "Ya se enviaron todos los seguimientos sin respuesta. Pasa a «Perdido» (sin respuesta) y no se le vuelve a escribir.", confirm: "Cerrar como perdido", danger: true });
+  if (!ok) return;
+  try { await api(`/api/leads/${a.lead_id}/transition`, { to: "perdido", motivo_perdida: "sin_respuesta", nota: "Cadencia completa sin respuesta" }); toast(`${a.negocio} cerrado.`, "ok"); after(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+// Un prospecto de la lista de seguimientos como «lead» para las acciones compartidas (reprogramar, descartar).
+const fuLead = (a) => ({ lead_id: a.lead_id, nombre_negocio: a.negocio, estado_pipeline: a.estado, proxima_accion: a.accion_texto || plainAction(a.accion), proximo_seguimiento: a.fecha });
+
+function fuCard(a, secs, reload) {
+  const plan = fuPlan(a.canal); const isFu = a.estado === "contactado"; const step = isFu ? plan[a.enviados] : null;
+  const when = a.vencido ? h("span", { class: "badge bad" }, dueText(a.fecha)) : dayDiff(a.fecha) === 0 ? h("span", { class: "badge info" }, "Hoy") : h("span", { class: "badge neutral" }, relDate(a.fecha));
+  const meta = [badgeClass(a.clasificacion), ` ${a.puntaje_total || 0} pts · ${CANAL[a.canal] || a.canal || "—"}`, a.ultimo_contacto ? ` · último contacto ${relDate(a.ultimo_contacto)}` : " · sin contactos registrados"];
+  const what = isFu ? (step ? [h("strong", {}, `Toca: ${stepName(a.canal, step)}`), ` (paso ${a.enviados + 1} de ${plan.length})`] : "Ya se mandaron todos los seguimientos y no contestó.")
+    : [stateEl(a.estado), ` ${plainAction(a.accion)}`];
+  const txt = step ? fuText(secs, a.canal, step) : ""; const panel = h("div", { class: "fu-text" }, txt ? md(txt) : null); panel.hidden = true;
+  const B = (label, onclick, cls = "") => h("button", { class: `btn sm ${cls}`, onclick: (e) => { e.stopPropagation(); onclick(e); } }, label);
+  const acts = [];
+  if (step) acts.push(B("Ya lo envié", () => fuMarkSent(a, step, plan, reload), "primary"),
+    B("Ver texto", (e) => { panel.hidden = !panel.hidden; e.target.textContent = panel.hidden ? "Ver texto" : "Ocultar texto"; }));
+  else if (isFu) acts.push(B("Cerrar como perdido", () => fuClose(a, reload), "danger"));
+  acts.push(B("Reprogramar", () => editNext(fuLead(a), reload), step || isFu ? "" : "primary"));
+  if (step) acts.push(B("Descartar", () => moveLead(fuLead(a), "perdido", reload), "ghost"));
+  return h("div", { class: "fu-card", tabindex: "0", role: "link", onclick: (e) => { if (!e.target.closest("button,a,.fu-text")) location.hash = `#/prospectos/${a.lead_id}`; } },
+    h("div", { class: "fu-head" }, h("div", {}, h("a", { class: "fu-name", href: `#/prospectos/${a.lead_id}` }, a.negocio), h("div", { class: "faint" }, meta)), when),
+    h("p", { class: "fu-what" }, what),
+    step ? h("div", { class: "fu-dots", "aria-label": `Paso ${a.enviados + 1} de ${plan.length}` }, plan.map((n, i) => h("span", { class: i < a.enviados ? "done" : i === a.enviados ? "now" : "" }, stepName(a.canal, n)))) : null,
+    h("div", { class: "row" }, acts), panel);
+}
+
 views.seguimientos = async (v) => {
   const s = await api("/api/followups"); const reload = () => route();
-  const table = (cols, data, row) => data.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, cols.map((c) => h("th", {}, c)))), h("tbody", {}, data.map(row)))) : h("div", { class: "empty" }, "Nada por ahora.");
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Seguimientos"), h("p", {}, "Cadencia según policies/contact-cadence.md. Domingos y días inhábiles se rechazan automáticamente.")),
-      h("button", { class: "btn primary", onclick: async () => {
-        const { leads } = await api("/api/leads"); const act = leads.filter((L) => !["descartado", "ganado", "perdido", "no_contactar"].includes(L.estado_pipeline));
-        if (!act.length) return toast("No hay prospectos activos.", "bad");
-        const r = await modal({ title: "Programar seguimiento", fields: [{ name: "lead_id", label: "Prospecto", type: "select", options: act.map((L) => ({ value: L.lead_id, label: `${L.nombre_negocio} (${L.lead_id})` })) },
-          { name: "fecha", label: "Fecha (día hábil)", type: "date", required: true }, { name: "numero", label: "Número de seguimiento", type: "select", options: [1, 2, 3].map((n) => ({ value: n, label: `FU${n}` })) },
-          { name: "canal", label: "Canal", type: "select", options: ["email", "whatsapp", "telefono", "formulario_web", "instagram_dm", "facebook_messenger"].map((x) => ({ value: x, label: x })) }], confirm: "Programar" });
-        if (!r) return; try { await api("/api/followups", { lead_id: r.lead_id, fecha_programada: r.fecha, numero_seguimiento: r.numero, canal: r.canal, ventana_horaria: "10:00-13:00" }); toast("Seguimiento programado.", "ok"); reload(); } catch (e) { toast(e.message, "bad"); }
-      } }, "Programar seguimiento")),
-    h("div", { class: "grid cols-2" },
-      h("div", { class: "card flat" }, h("div", { style: "padding:16px 16px 0" }, h("h3", {}, "Próximas acciones")),
-        table(["Fecha", "Prospecto", "Acción"], s.proximas, (a) => h("tr", { onclick: () => (location.hash = `#/prospectos/${a.lead_id}`) }, h("td", {}, a.vencido ? h("span", { class: "badge bad" }, `${a.fecha} vencido`) : a.fecha), h("td", {}, a.negocio), h("td", { class: "muted" }, a.accion)))),
-      h("div", { class: "card flat" }, h("div", { style: "padding:16px 16px 0" }, h("h3", {}, "Seguimientos programados")),
-        table(["Fecha", "Prospecto", "FU", "Canal", "Estado", ""], s.seguimientos, (f) => h("tr", {}, h("td", {}, f.vencido ? h("span", { class: "badge bad" }, f.fecha_programada) : f.fecha_programada), h("td", {}, f.negocio), h("td", {}, `FU${f.numero_seguimiento}`), h("td", {}, f.canal), h("td", {}, f.estado),
-          h("td", {}, ["enviado", "cancelado"].includes(f.estado) ? null : h("select", { class: "input", onchange: async (e) => { const est = e.target.value; e.target.value = ""; if (!est) return;
-            if ((est === "enviado") && !who() && !(await askName())) return;
-            const ok = await modal({ title: `Marcar ${f.seguimiento_id} como «${est}»`, text: est === "enviado" ? "Confirma que una persona ya lo envió fuera del sistema." : "", confirm: "Confirmar" });
-            if (!ok) return; try { await api(`/api/followups/${f.seguimiento_id}/status`, { estado: est }); toast("Seguimiento actualizado.", "ok"); reload(); } catch (err) { toast(err.message, "bad"); } } },
-            h("option", { value: "" }, "Cambiar…"), ["borrador_listo", "pendiente_aprobacion", "enviado", "cancelado"].map((x) => h("option", { value: x }, x)))))))),
-    h("div", { class: "grid cols-3", style: "margin-top:16px" },
-      h("div", { class: "card" }, h("h3", {}, `Historial de contactos (${s.historial.length})`), s.historial.length ? h("ul", { class: "timeline" }, s.historial.slice(0, 20).map((i) => h("li", {}, h("div", {}, `${i.negocio}: ${i.tipo}`), h("div", { class: "when" }, `${fmtDT(i.fecha_hora)} · ${i.canal}`)))) : h("div", { class: "empty" }, "Sin contactos registrados.")),
-      h("div", { class: "card" }, h("h3", {}, `Pausados (${s.pausados.length})`), s.pausados.length ? s.pausados.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), h("span", { class: "muted" }, ` · retomar ${L.proximo_seguimiento}`))) : h("div", { class: "empty" }, "Ninguno.")),
+  const secs = fuSections(s.plantillas); const today = todayStr(); const in7 = addDays(today, 7);
+  const groups = [
+    ["vencidos", "Vencidos", s.proximas.filter((a) => a.fecha < today)],
+    ["hoy", "Hoy", s.proximas.filter((a) => a.fecha === today)],
+    ["semana", "Esta semana", s.proximas.filter((a) => a.fecha > today && a.fecha <= in7)],
+    ["despues", "Más adelante", s.proximas.filter((a) => a.fecha > in7)],
+  ];
+  let tab = (groups.find(([, , l]) => l.length) || groups[0])[0];
+  const tabsEl = h("div", { class: "seg", role: "tablist", "aria-label": "Cuándo" }); const listEl = h("div", { class: "fu-list" });
+  const empty = { vencidos: ["Nada vencido", "Vas al corriente con todos."], hoy: ["Nada para hoy", "Revisa «Esta semana» para adelantar."], semana: ["Nada esta semana", "No hay seguimientos en los próximos 7 días."], despues: ["Nada más adelante", "Todo lo pendiente está en esta semana."] };
+  function draw() {
+    tabsEl.replaceChildren(...groups.map(([k, l, items]) => h("button", { role: "tab", "aria-selected": String(tab === k), class: `${tab === k ? "active" : ""}${k === "vencidos" && items.length ? " bad-tab" : ""}`, onclick: () => { tab = k; draw(); } }, `${l} (${items.length})`)));
+    const items = groups.find(([k]) => k === tab)[2];
+    listEl.replaceChildren(...(items.length ? items.map((a) => fuCard(a, secs, reload)) : [h("div", { class: "card" }, emptyState(...empty[tab]))]));
+  }
+  const how = h("div", { class: "card fu-how" },
+    h("h3", {}, "Cómo funciona"),
+    h("ol", { class: "fu-steps" },
+      [["Día 0", "Primer mensaje", "El que ya aprobaste y enviaste."], ["Día 3", "Recordatorio", "Un dato nuevo de su negocio y la misma oferta del diagnóstico."],
+        ["Día 7", "Pregunta", "Solo por correo: una pregunta fácil de contestar."], ["Día 14", "Despedida", "Último mensaje, corto. Después ya no se le escribe."]]
+        .map(([d, t, x]) => h("li", {}, h("span", { class: "fu-day" }, d), h("strong", {}, t), h("small", {}, x)))),
+    h("p", { class: "faint" }, "Por WhatsApp o DM solo se mandan el Recordatorio y la Despedida. Si contesta en cualquier momento, se detiene y pasa a conversación. Tú envías desde tu cuenta; aquí solo registras con «Ya lo envié» y el CRM te propone la siguiente fecha."));
+  const tabs = h("div", { class: "tabs" }); const pane = h("div");
+  const tabDefs = [["FU1 ", "Recordatorio"], ["FU2 ", "Pregunta"], ["FU3 ", "Despedida"], ["Palabras", "Palabras"], ["Llamadas", "Llamadas"]]
+    .map(([p, label]) => [label, Object.keys(secs).find((k) => k.startsWith(p))]).filter(([, k]) => k);
+  tabDefs.forEach(([label, k], i) => tabs.append(h("button", { class: i === 0 ? "active" : "", onclick: (e) => { [...tabs.children].forEach((b) => b.classList.toggle("active", b === e.target)); pane.replaceChildren(md(secs[k])); } }, label)));
+  if (tabDefs.length) pane.append(md(secs[tabDefs[0][1]]));
+  const open = s.seguimientos.filter((f) => !["enviado", "cancelado"].includes(f.estado));
+  draw();
+
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Seguimientos"), h("p", {}, "Que no se te pierda nadie: a quién escribirle, cuándo y qué decirle."))),
+    h("div", { class: "grid fu-layout" },
+      h("div", {}, h("div", { class: "fu-tabs" }, tabsEl), listEl),
+      h("div", {},
+        how,
+        h("div", { class: "card fu-gap" }, h("h3", {}, "Textos sugeridos"), h("p", { class: "faint" }, "Cambia lo que va entre {{ }} por datos verificados del dossier."), tabs, pane))),
+    open.length ? h("div", { class: "card flat fu-gap" }, h("div", { class: "fu-pad" }, h("h3", {}, `Seguimientos programados a mano (${open.length})`)),
+      h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Cuándo", "Prospecto", "Paso", "Canal", ""].map((c) => h("th", {}, c)))),
+        h("tbody", {}, open.map((f) => h("tr", {}, h("td", {}, f.vencido ? h("span", { class: "badge bad" }, dueText(f.fecha_programada)) : relDate(f.fecha_programada)), h("td", {}, f.negocio),
+          h("td", {}, FU_NAME[f.numero_seguimiento] || `FU${f.numero_seguimiento}`), h("td", {}, CANAL[f.canal] || f.canal),
+          h("td", {}, h("div", { class: "row" }, [["enviado", "Ya lo envié"], ["cancelado", "Cancelar"]].map(([est, label]) => h("button", { class: `btn sm${est === "enviado" ? " primary" : ""}`, onclick: async () => {
+            if (est === "enviado" && !isWorker() && !who() && !(await askName())) return;
+            const ok = await modal({ title: `${label}: ${f.negocio}`, text: est === "enviado" ? "Confirma que una persona ya lo envió fuera del sistema." : "Se cancela este seguimiento programado.", confirm: "Confirmar" });
+            if (!ok) return; try { await api(`/api/followups/${f.seguimiento_id}/status`, { estado: est }); toast("Seguimiento actualizado.", "ok"); reload(); } catch (err) { toast(err.message, "bad"); } } }, label)))))))))) : null,
+    h("div", { class: "grid cols-3 fu-gap" },
+      h("div", { class: "card" }, h("h3", {}, "Últimos movimientos"), s.historial.length ? h("ul", { class: "timeline" }, s.historial.slice(0, 12).map((i) => h("li", {}, h("div", {}, `${i.negocio}: ${INT_TIPO[i.tipo] || i.tipo}`), h("div", { class: "when" }, `${relDate(i.fecha_hora)} · ${CANAL[i.canal] || i.canal}`)))) : h("div", { class: "empty" }, "Sin movimientos.")),
+      h("div", { class: "card" }, h("h3", {}, `En pausa (${s.pausados.length})`), s.pausados.length ? s.pausados.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), h("span", { class: "muted" }, ` · retomar ${relDate(L.proximo_seguimiento)}`))) : h("div", { class: "empty" }, "Ninguno.")),
       h("div", { class: "card" }, h("h3", {}, `Perdidos y bajas (${s.perdidos.length})`), s.perdidos.length ? s.perdidos.map((L) => h("div", {}, h("a", { href: `#/prospectos/${L.lead_id}` }, L.nombre_negocio), " ", stateEl(L.estado_pipeline))) : h("div", { class: "empty" }, "Ninguno."))),
     s.tareas ? h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, `Tareas internas (${s.tareas.length})`),
       s.tareas.length ? s.tareas.map((t) => h("div", { class: "row", style: "justify-content:space-between;border-bottom:1px solid var(--border);padding:8px 0" },
@@ -845,18 +1400,26 @@ views.dashboard = async (v) => {
   const sumDays = (from, to) => Object.entries(r.diario || {}).filter(([d]) => d > dayN(to) && d <= dayN(from)).reduce((n, [, x]) => n + x, 0);
   const last7 = sumDays(0, 7), prev7 = sumDays(7, 14), delta = last7 - prev7;
   const goalPct = Math.min(100, pct(s.objetivo.hoy, Math.max(1, s.objetivo.meta)) || 0);
-  const tile = (label, value, sub, extra, cls = "") => h("div", { class: `card tile ${cls}` }, h("div", { class: "tile-label" }, label), h("div", { class: "tile-value" }, value), extra || null, sub ? h("div", { class: "tile-sub" }, sub) : null);
+  // Cada cifra explica qué mide y, si tiene lista, se abre en Prospectos con exactamente esos negocios.
+  const listHref = (titulo, ids) => `#/prospectos?${new URLSearchParams({ ids: (ids || []).join(","), titulo })}`;
+  const tile = (label, value, sub, extra, cls = "", href = null) => h(href ? "a" : "div", { class: `card tile ${cls}${href ? " tile-link" : ""}`, href },
+    h("div", { class: "tile-label" }, label), h("div", { class: "tile-value" }, value), extra || null, sub ? h("div", { class: "tile-sub" }, sub) : null, href ? h("div", { class: "tile-more" }, "Ver cuáles →") : null);
+  const Ls = s.listas || {};
   // Embudo: cada etapa contra la primera (ancho) y contra la anterior (conversión).
   const fun = (r.embudo || []).filter((e) => e.etapa !== "mensaje_borrador"); const top = Math.max(1, fun[0]?.leads || 0);
-  const funnel = h("div", { class: "funnel", role: "list" }, fun.map((e, i) => { const prev = i ? fun[i - 1].leads : null; const conv = i ? pct(e.leads, prev) : null;
-    return h("div", { class: "f-row", role: "listitem" }, h("span", { class: "f-label" }, STATE_LABEL[e.etapa] || e.etapa),
+  const funnel = h("div", { class: "funnel", role: "list" }, h("div", { class: "f-row f-headrow" }, h("span", { class: "f-label" }, "Etapa"), h("span", {}, ""), h("span", { class: "f-n" }, "Llegaron"), h("span", { class: "f-conv" }, "vs. anterior"), h("span", { class: "f-now" }, "Hoy aquí")),
+    fun.map((e, i) => { const prev = i ? fun[i - 1].leads : null; const conv = i ? pct(e.leads, prev) : null;
+    return h("a", { class: "f-row", role: "listitem", href: e.ids?.length ? listHref(`llegaron a «${STATE_LABEL[e.etapa]}»`, e.ids) : null,
+        title: `${e.leads} prospectos llegaron alguna vez a «${STATE_LABEL[e.etapa]}»; ${e.hoy ?? 0} siguen ahí hoy.` }, h("span", { class: "f-label" }, STATE_LABEL[e.etapa] || e.etapa),
       h("div", { class: "f-track" }, h("div", { class: `f-bar ${e.leads ? "" : "zero"}`, style: `width:${Math.max(e.leads ? 2 : 0, (100 * e.leads) / top)}%` })),
-      h("span", { class: "f-n" }, e.leads), h("span", { class: "f-conv" }, conv == null ? "" : prev ? `${conv}%` : "—")); }));
+      h("span", { class: "f-n" }, e.leads), h("span", { class: "f-conv" }, conv == null ? "" : prev ? `${conv}%` : "—"), h("span", { class: "f-now" }, e.hoy ?? "")); }));
   const maxAct = Math.max(1, ...s.actividad.map((a) => a.eventos));
+  const topTxt = (a) => (a.top || []).map(([ev, n]) => `${(EVENTO[ev] || ev.replace(/[._]/g, " ")).toLowerCase()} (${n})`).join(", ") || "sin detalle";
+  const peak = s.actividad.reduce((m, a) => (a.eventos > (m?.eventos || 0) ? a : m), null);
   const weeks = Object.entries(r.semanal || {}).slice(-8); const maxW = Math.max(1, ...weeks.map(([, n]) => n));
   const conf = r.calidad_evidencia || {}; const totC = (conf.alta || 0) + (conf.media || 0) + (conf.baja || 0);
   const nf = Object.entries(r.campos_no_encontrados || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const attention = [["Mensajes por aprobar", k.pendientes_aprobacion, "#/mensajes", "warn"], ["Aprobados por enviar", k.aprobados, "#/prospectos?vista=enviar", "ok"],
+  const attention = [["Mensajes por aprobar", k.pendientes_aprobacion, "#/mensajes", "warn"], ["Aprobados por enviar", s.por_estado.aprobado || 0, "#/prospectos?vista=enviar", "ok"],
     ["Candidatos en revisión", k.en_revision, "#/investigacion", "accent"]];
   v.append(
     h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Rendimiento"), h("p", {}, "Datos en vivo del CRM y de la auditoría.")),
@@ -865,32 +1428,38 @@ views.dashboard = async (v) => {
       tile("Objetivo diario", h("span", {}, s.objetivo.hoy, h("small", {}, ` / ${s.objetivo.meta}`)), "Calificados (A+B) registrados hoy",
         h("div", { class: "meter", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(s.objetivo.meta), "aria-valuenow": String(s.objetivo.hoy), "aria-label": "Avance de la meta diaria" }, h("div", { class: "meter-fill", style: `width:${goalPct}%` })), "lead"),
       tile("Registrados, últimos 7 días", last7, prev7 || last7 ? h("span", { class: delta > 0 ? "up" : delta < 0 ? "down" : "" }, delta > 0 ? `↑ ${delta} más` : delta < 0 ? `↓ ${-delta} menos` : "Igual", ` que los 7 días anteriores (${prev7})`) : "Sin registros en las últimas dos semanas"),
-      tile("Tasa de respuesta", k.tasa_respuesta != null ? `${k.tasa_respuesta}%` : "—", k.contactados ? `${k.respuestas} de ${k.contactados} contactados respondieron` : "Aún no hay contactos registrados"),
-      tile("Reuniones y cierres", h("span", {}, k.reuniones, h("small", {}, " reuniones")), `${k.ganados} cliente${k.ganados === 1 ? "" : "s"} cerrado${k.ganados === 1 ? "" : "s"}${k.tasa_conversion != null ? ` · conversión ${k.tasa_conversion}%` : ""}`)),
+      tile("Tasa de respuesta", k.tasa_respuesta != null ? `${k.tasa_respuesta}%` : "—", k.contactados ? `${k.respuestas} de ${k.contactados} prospectos contactados contestaron algo (incluye a quien pidió la baja)` : "Aún no hay contactos registrados",
+        null, "", Ls.respondieron?.length ? listHref("contestaron", Ls.respondieron) : null),
+      tile("Contactados", k.contactados, "Prospectos a los que ya se les mandó el primer mensaje", null, "", Ls.contactados?.length ? listHref("contactados", Ls.contactados) : null),
+      tile("Reuniones y cierres", h("span", {}, k.reuniones, h("small", {}, " reuniones")), `${k.ganados} cliente${k.ganados === 1 ? "" : "s"} cerrado${k.ganados === 1 ? "" : "s"}${k.tasa_conversion != null ? ` · ${k.tasa_conversion}% de los contactados` : ""}`,
+        null, "", Ls.reuniones?.length ? listHref("con reunión", Ls.reuniones) : null)),
     h("div", { class: "grid perf-main" },
-      h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Conversión por etapa"), h("span", { class: "faint" }, "prospectos que llegaron a cada etapa · % contra la anterior")),
+      h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Conversión por etapa"), h("span", { class: "faint" }, "«Llegaron» cuenta a todos los que pasaron alguna vez por la etapa; «Hoy aquí», a los que siguen en ella. Haz clic en una etapa para ver quiénes son.")),
         fun.length && top ? funnel : emptyState("Sin datos de embudo", "El embudo se llena a medida que los prospectos avanzan.")),
       h("div", { class: "stack" },
         h("div", { class: "card" }, h("h2", {}, "Requiere atención"), h("div", { class: "attn" }, attention.map(([label, n, href, tone]) =>
           h("a", { class: `attn-row ${n ? "" : "zero"}`, href }, h("span", { class: `q-dot ${n ? tone : "muted"}` }), h("span", { class: "attn-label" }, label), h("strong", {}, n || 0))))),
-        h("div", { class: "card" }, h("h2", {}, "Por estado"), h("div", {}, Object.entries(s.por_estado).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([st, n]) => hbar(STATE_LABEL[st] || st, n, k.registrados)))))),
+        h("div", { class: "card" }, h("h2", {}, "Dónde están hoy"), h("p", { class: "faint" }, `Los ${k.registrados} prospectos según su etapa actual.`),
+          h("div", {}, Object.entries(s.por_estado).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([st, n]) => h("a", { class: "hbar-link", href: `#/prospectos?estado=${st}` }, hbar(STATE_LABEL[st] || st, n, k.registrados))))))),
     h("div", { class: "grid perf-act" },
       h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Actividad, últimos 14 días"),
-          h("div", { class: "legend" }, h("span", {}, h("i", { class: "lg ev" }), "Eventos registrados"), h("span", {}, h("i", { class: "lg ca" }), "Calificados"))),
+          h("div", { class: "legend" }, h("span", {}, h("i", { class: "lg ev" }), "Acciones en el CRM"), h("span", {}, h("i", { class: "lg ca" }), "Prospectos calificados registrados"))),
         h("div", { class: "bars", role: "img", "aria-label": `Actividad de 14 días: ${s.actividad.reduce((n, a) => n + a.eventos, 0)} eventos y ${s.actividad.reduce((n, a) => n + a.calificados, 0)} calificados` },
-          s.actividad.map((a) => h("div", { class: "bar", title: `${a.dia}: ${a.eventos} eventos, ${a.calificados} calificados`, style: `height:${(100 * a.eventos) / maxAct}%` },
+          s.actividad.map((a) => h("div", { class: "bar", title: `${prettyDate(a.dia)}: ${a.eventos} acciones (${topTxt(a)}), ${a.calificados} calificados`, style: `height:${(100 * a.eventos) / maxAct}%` },
             h("span", { style: `height:${a.eventos ? (100 * a.calificados) / a.eventos : 0}%` })))),
-        h("div", { class: "bars-x" }, s.actividad.map((a) => h("span", {}, a.dia.slice(8))))),
-      h("div", { class: "card" }, h("h2", {}, "Registrados por semana"), weeks.length ? weeks.map(([w, n]) => hbar(w.replace(/^\d{4}-S/, "Semana "), n, maxW)) : emptyState("Sin registros", "Aún no hay prospectos registrados."))),
+        h("div", { class: "bars-x" }, s.actividad.map((a) => h("span", {}, a.dia.slice(8)))),
+        peak && peak.eventos ? h("p", { class: "faint peak-note" }, h("strong", {}, `Día con más actividad: ${prettyDate(peak.dia)}`), ` — ${peak.eventos} acciones, sobre todo ${topTxt(peak)}${peak.calificados ? `; ${peak.calificados} calificados registrados` : ""}. Pasa el cursor por cada barra para ver su detalle.`) : null),
+      h("div", { class: "card" }, h("h2", {}, "Prospectos registrados por semana"), weeks.length ? weeks.map(([w, n]) => hbar(w.replace(/^\d{4}-S/, "Semana "), n, maxW)) : emptyState("Sin registros", "Aún no hay prospectos registrados."))),
     h("div", { class: "section-head" }, h("h2", {}, "Dónde prospectar"), h("span", { class: "faint" }, "Qué nichos, ciudades y fuentes dan más prospectos A y B")),
-    h("div", { class: "grid cols-3" }, breakdown("Nicho", r.por_nicho, (x) => NICHO[x] || x), breakdown("Ciudad", r.por_ciudad), breakdown("Fuente", r.por_fuente)),
+    h("div", { class: "grid cols-3" }, breakdown("Nicho", r.por_nicho, (x) => NICHO[x] || x), breakdown("Ciudad", r.por_ciudad), breakdown("Fuente", r.por_fuente, (x) => ({ sitio_web: "Su sitio web", doctoralia: "Doctoralia", seccion_amarilla: "Sección Amarilla", instagram: "Instagram", facebook: "Facebook",
+      google_maps: "Google Maps", denue: "DENUE (INEGI)", osm: "OpenStreetMap", meta_ads: "Anuncios de Meta", manual: "Alta manual", csv: "Importación CSV" }[x] || x))),
     h("div", { class: "grid cols-2 perf-bottom" },
       h("div", { class: "card" }, h("h2", {}, "Calidad de investigación"),
         totC ? [h("div", { class: "stackbar", role: "img", "aria-label": `Evidencias: ${conf.alta || 0} alta, ${conf.media || 0} media, ${conf.baja || 0} baja` },
             ["alta", "media", "baja"].map((c) => conf[c] ? h("span", { class: `sb-${c}`, style: `width:${(100 * conf[c]) / totC}%` }) : null)),
-          h("div", { class: "legend" }, ["alta", "media", "baja"].map((c) => h("span", {}, h("i", { class: `lg sb-${c}` }), `Confianza ${c}: ${conf[c] || 0}`)))]
+          h("div", { class: "legend" }, [["alta", "vistos en navegador"], ["media", "leídos automáticamente"], ["baja", "solo en buscador"]].map(([c, l]) => h("span", {}, h("i", { class: `lg sb-${c}` }), `${conf[c] || 0} ${l}`)))]
           : h("p", { class: "muted" }, "Sin evidencias estructuradas registradas todavía."),
-        nf.length ? [h("h3", { style: "margin-top:16px" }, "Datos no encontrados más frecuentes"), nf.map(([c, n]) => hbar(c, n, Math.max(...nf.map((x) => x[1]))))] : null,
+        nf.length ? [h("h3", { style: "margin-top:16px" }, "Datos que más seguido no se encuentran publicados"), nf.map(([c, n]) => hbar(CAMPO[c] || c, n, Math.max(...nf.map((x) => x[1]))))] : null,
         h("p", { class: "faint", style: "font-size:12px;margin:12px 0 0" }, r.revision ? `Revisión: ${r.revision.pendientes} pendientes · ${r.revision.rechazados} rechazados. ` : "", r.tiempo_investigacion || "")),
       h("div", { class: "card" }, h("h2", {}, "Actividad reciente"),
         s.recientes.length ? h("ul", { class: "timeline" }, s.recientes.slice(0, 8).map((e) => h("li", {}, h("div", {}, h("strong", {}, EVENTO[e.evento] || e.evento.replace(/[._]/g, " ")),
@@ -900,78 +1469,142 @@ views.dashboard = async (v) => {
 // «Reportes» quedó dentro de Rendimiento; la ruta vieja sigue funcionando.
 views.reportes = async (v, p, q) => { replaceHash("#/dashboard"); return views.dashboard(v, p, q); };
 
+// Qué funciona y qué falta, en palabras, con la forma de arreglar cada cosa (los secretos los carga una persona, nunca el CRM).
+const INTEG_HELP = [
+  [/^CRM/, "El CRM", "Guarda prospectos, mensajes y seguimientos.", null],
+  [/DENUE/, "Directorio DENUE (INEGI)", "Sirve para buscar negocios nuevos desde «Buscar negocios».",
+    "1. Saca el token gratis en el sitio de INEGI (sección DENUE, «API»).\n2. En la app Terminal corre:\ncd ~/Desktop/web-wizards-sales/cloudflare && npx wrangler secret put DENUE_TOKEN\n3. Pega el token cuando te lo pida. No lo pegues en el chat ni en archivos."],
+  [/Motor research/, "Motor de investigación local", "Apagado a propósito: la red está desactivada salvo autorización.", null, "off"],
+  [/Investigador/, "Investigador del Mac", "Revisa los sitios de los negocios que encuentra «Buscar negocios».",
+    "1. En la app Terminal: cd ~/Desktop/web-wizards-sales/cloudflare && npx wrangler secret put WORKER_TOKEN\n2. Deja corriendo en el Mac: cd ~/Desktop/web-wizards-sales && bin/ww investigator"],
+  [/n8n|Eventos para n8n/, "Automatizaciones (n8n)", "Opcional: avisos y tareas automáticas. No envía mensajes.", "Es opcional. Si lo quieres, pídeselo a Claude en la terminal y te guía paso a paso."],
+  [/Cloudflare Access/, "Doble candado de acceso (Cloudflare Access)", "Opcional, recomendado: pide un código extra para entrar al CRM.", "Los pasos están en docs/DESPLIEGUE.md. Pídele a Claude que te acompañe."],
+  [/Google Places/, "Google Places", "De pago. Daría reseñas y fichas de Google automáticamente.", "Tiene costo: solo se conecta si tú lo autorizas expresamente."],
+  [/WhatsApp|email saliente/, "Envío automático de WhatsApp y correo", "Apagado a propósito: los mensajes los mandas tú desde tu cuenta.", null, "off"],
+  [/subagente/, "Investigación con Claude", "Claude investiga negocios desde la terminal.", null],
+  [/Playwright/, "Navegador para capturas", "Lo usa Claude para confirmar hallazgos y tomar capturas.", null, "opt"],
+];
+function integStatus(i) {
+  const help = INTEG_HELP.find(([re]) => re.test(i.nombre)) || [null, i.nombre, i.requiere || "", null];
+  const tone = /^activo|habilitado|verificado/.test(i.estado) ? "ok" : help[4] ? help[4] : /prohibido/.test(i.estado) ? "off"
+    : /opcional|recomendado|n8n|Access|Places/i.test(help[1] + help[2]) ? "opt" : "bad";
+  const label = { ok: "Funciona", off: "Apagado a propósito", opt: "Opcional, sin conectar", bad: "Falta conectar" }[tone];
+  return { name: help[1], what: help[2], fix: help[3], tone, label, raw: i };
+}
 views.configuracion = async (v) => {
   const c = await api("/api/config"); const cfg = c.config; const reload = () => route();
-  const save = async (patch) => { try { await api("/api/config", patch); toast("Configuración guardada y auditada.", "ok"); reload(); } catch (e) { toast(e.message, "bad"); } };
+  const save = async (patch) => { try { await api("/api/config", patch); toast("Guardado.", "ok"); reload(); } catch (e) { toast(e.message, "bad"); } };
+  const st = c.integraciones.map(integStatus).filter((x, i, a) => a.findIndex((y) => y.name === x.name) === i).sort((a, b) => ["bad", "ok", "opt", "off"].indexOf(a.tone) - ["bad", "ok", "opt", "off"].indexOf(b.tone));
+  const missing = st.filter((x) => x.tone === "bad").length;
+  const howTo = (x) => modal({ title: `Cómo conectar: ${x.name}`, text: x.fix, confirm: "Entendido" });
+  const status = h("div", { class: "card cfg-status" },
+    h("div", { class: "card-head" }, h("h2", {}, "Qué funciona y qué falta"), h("span", { class: `badge ${missing ? "warn" : "ok"}` }, missing ? `Faltan ${missing}` : "Todo lo necesario funciona")),
+    h("ul", { class: "cfg-list" }, st.map((x) => h("li", { class: `chk ${x.tone === "ok" ? "ok" : x.tone === "bad" ? "bad" : "todo"}` },
+      h("span", { class: "chk-i" }, x.tone === "ok" ? "✓" : x.tone === "bad" ? "✕" : "–"),
+      h("div", { class: "cfg-item" }, h("div", {}, h("strong", {}, x.name), h("span", { class: "faint" }, ` · ${x.label}`)), h("small", { class: "muted" }, x.what)),
+      x.fix && x.tone !== "ok" ? h("button", { class: `btn sm ${x.tone === "bad" ? "primary" : ""}`, onclick: () => howTo(x) }, "Cómo arreglarlo") : null))));
   const policyTabs = h("div", { class: "tabs" }); const policyPane = h("div");
   const names = { "opt-out": "Bajas", consent: "Consentimiento", "contact-cadence": "Cadencias y límites" };
-  Object.keys(c.politicas).forEach((k, i) => policyTabs.append(h("button", { class: i === 0 ? "active" : "", onclick: (e) => { [...policyTabs.children].forEach((b) => b.classList.toggle("active", b === e.target)); policyPane.replaceChildren(md(c.politicas[k])); } }, names[k])));
+  Object.keys(c.politicas).forEach((k, i) => policyTabs.append(h("button", { class: i === 0 ? "active" : "", onclick: (e) => { [...policyTabs.children].forEach((b) => b.classList.toggle("active", b === e.target)); policyPane.replaceChildren(md(c.politicas[k])); } }, names[k] || k)));
   policyPane.append(md(c.politicas["opt-out"]));
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Configuración"), h("p", {}, "Parámetros operativos editables. Políticas y reglas de puntuación son de solo lectura: se cambian con aprobación de una persona en Claude Code."))),
+  const cl = c.puntuacion.clasificacion;
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Configuración"), h("p", {}, "Tus metas y lo que está conectado. Las reglas y políticas solo se leen aquí; se cambian con Claude y tu aprobación."))),
+    status,
+    h("h2", { class: "section-title" }, "Metas y mercado"),
     h("div", { class: "grid cols-3" },
-      h("div", { class: "card" }, h("h3", {}, "Objetivo diario"), h("div", { class: "row" }, h("input", { class: "input", type: "number", min: 1, max: 500, value: cfg.objetivo_diario_calificados, id: "goal", style: "width:110px" }),
-        h("button", { class: "btn primary", onclick: () => save({ objetivo_diario_calificados: +$("#goal").value }) }, "Guardar")), h("p", { class: "faint", style: "font-size:12px" }, "Prospectos calificados (A+B) por día.")),
-      h("div", { class: "card" }, h("h3", {}, "Nichos"), cfg.nichos.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activo, onchange: (e) => { cfg.nichos[i].activo = e.target.checked; save({ nichos: cfg.nichos }); } }),
+      h("div", { class: "card" }, h("h3", {}, "Meta diaria"), h("p", { class: "faint" }, "Prospectos calificados (A o B) que quieres por día."),
+        h("div", { class: "row" }, h("input", { class: "input", type: "number", min: 1, max: 500, value: cfg.objetivo_diario_calificados, id: "goal", style: "width:110px", "aria-label": "Meta diaria" }),
+          h("button", { class: "btn primary", onclick: () => save({ objetivo_diario_calificados: +$("#goal").value }) }, "Guardar"))),
+      h("div", { class: "card" }, h("h3", {}, "Nichos"), h("p", { class: "faint" }, "En qué tipo de negocios buscar, por prioridad."), cfg.nichos.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activo, onchange: (e) => { cfg.nichos[i].activo = e.target.checked; save({ nichos: cfg.nichos }); } }),
         h("span", {}, h("strong", {}, `${n.prioridad}. ${n.nombre}`), h("br"), h("span", { class: "faint", style: "font-size:12px" }, n.motivo))))),
-      h("div", { class: "card" }, h("h3", {}, "Ciudades"), cfg.ciudades.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activa, onchange: (e) => { cfg.ciudades[i].activa = e.target.checked; save({ ciudades: cfg.ciudades }); } }), `${n.nombre}, ${n.estado_mx}`)),
+      h("div", { class: "card" }, h("h3", {}, "Ciudades"), h("p", { class: "faint" }, "Dónde buscar."), cfg.ciudades.map((n, i) => h("label", { class: "check", style: "margin:6px 0" }, h("input", { type: "checkbox", checked: n.activa, onchange: (e) => { cfg.ciudades[i].activa = e.target.checked; save({ ciudades: cfg.ciudades }); } }), `${n.nombre}, ${n.estado_mx}`)),
         h("button", { class: "btn sm", style: "margin-top:8px", onclick: async () => { const r = await modal({ title: "Añadir ciudad", fields: [{ name: "nombre", label: "Ciudad", required: true }, { name: "estado", label: "Estado", required: true }], confirm: "Añadir" });
           if (r) save({ ciudades: [...cfg.ciudades, { nombre: r.nombre, estado_mx: r.estado, activa: true }] }); } }, "+ Añadir ciudad"))),
-    h("div", { class: "grid cols-2", style: "margin-top:16px" },
-      h("div", { class: "card" }, h("h3", {}, "Puntuación (solo lectura)"), h("p", { class: "muted" }, `A: ≥${c.puntuacion.clasificacion.A.total_min} pts, ≥${c.puntuacion.clasificacion.A.senales_min} señales, contacto ≥${c.puntuacion.clasificacion.A.contacto_min} · B: ≥${c.puntuacion.clasificacion.B.total_min}, ≥${c.puntuacion.clasificacion.B.senales_min} señal · descartado <${c.puntuacion.clasificacion.descartado_si_total_menor_a}. Tope de oportunidad: ${c.puntuacion.oportunidad.tope}. Las señales solo con confianza baja no puntúan.`),
-        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Señal"), h("th", {}, "Puntos"))), h("tbody", {}, Object.entries(c.puntuacion.senales).map(([k, n]) => h("tr", {}, h("td", { class: "mono" }, k), h("td", { class: "num" }, n))))))),
-      h("div", { class: "card" }, h("h3", {}, "Políticas (solo lectura)"), policyTabs, policyPane)),
-    h("div", { class: "grid cols-3", style: "margin-top:16px" },
-      h("div", { class: "card" }, h("h3", {}, "Reglas de aprobación automática"), c.reglas_aprobacion.map((r) => h("div", { class: "row", style: "margin:6px 0" }, h("span", { class: "badge neutral" }, r.id), h("span", { class: `badge ${r.estado === "activa" ? "ok" : "neutral"}` }, r.estado), h("span", { class: "muted", style: "font-size:12px" }, r.accion))),
-        h("p", { class: "faint", style: "font-size:12px" }, `Envíos automáticos: ${c.automatizaciones.envios_automaticos}. n8n: ${c.automatizaciones.n8n}.`)),
-      h("div", { class: "card" }, h("h3", {}, "Integraciones"), c.integraciones.map((i) => h("div", { style: "margin:8px 0" }, h("div", { class: "row" }, h("span", { class: `badge ${/^activo/.test(i.estado) ? "ok" : /disponible|implementado|preparado/.test(i.estado) ? "info" : "neutral"}` }, i.estado), h("strong", { style: "font-size:13px" }, i.nombre)),
-        i.requiere ? h("div", { class: "faint", style: "font-size:12px" }, i.requiere) : null)),
-        h("h3", { style: "margin-top:14px" }, "Variables de entorno"), Object.entries(c.variables_entorno).map(([k, on]) => h("div", { class: "row mono" }, h("span", { class: `badge ${on ? "ok" : "neutral"}` }, on ? "definida" : "vacía"), k))),
-      h("div", { class: "card" }, h("h3", {}, "Días sin contacto"), h("p", { class: "faint", style: "font-size:12px" }, "Además de todos los domingos. Se rechazan al programar seguimientos."),
-        c.dias_inhabiles.map((d) => h("div", { class: "row", style: "font-size:13px;margin:4px 0" }, h("span", { class: "mono" }, d.fecha), h("span", { class: "muted" }, d.motivo))))));
+    h("h2", { class: "section-title" }, "Cómo se califica un prospecto"),
+    h("div", { class: "card" },
+      h("p", {}, h("strong", {}, "Clase A: "), `${cl.A.total_min} puntos o más, con al menos ${cl.A.senales_min} problemas detectados y un contacto verificado. `,
+        h("strong", {}, "Clase B: "), `${cl.B.total_min} puntos o más y al menos ${cl.B.senales_min} problema detectado. `,
+        h("span", { class: "muted" }, `Con menos de ${cl.descartado_si_total_menor_a} puntos se descarta.`)),
+      h("details", {}, h("summary", {}, "Cuántos puntos da cada problema"),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Problema"), h("th", {}, "Puntos"))),
+          h("tbody", {}, Object.entries(c.puntuacion.senales).sort((a, b) => b[1] - a[1]).map(([k, n]) => h("tr", {}, h("td", {}, SENAL[k] || k), h("td", { class: "num" }, n)))))))),
+    h("h2", { class: "section-title" }, "Reglas y textos de referencia"),
+    h("details", { class: "card" }, h("summary", {}, h("strong", {}, "Días sin contacto"), h("span", { class: "faint" }, " · además de todos los domingos")),
+      c.dias_inhabiles.map((d) => h("div", { class: "row", style: "font-size:13px;margin:4px 0" }, h("span", {}, prettyDate(d.fecha)), h("span", { class: "muted" }, d.motivo)))),
+    h("details", { class: "card fu-gap" }, h("summary", {}, h("strong", {}, "Envíos y respuestas automáticas"), h("span", { class: "faint" }, ` · ${c.reglas_aprobacion.filter((r) => r.estado === "activa").length ? "hay reglas activas" : "todas apagadas: tú apruebas y envías cada mensaje"}`)),
+      c.reglas_aprobacion.map((r) => h("div", { class: "row", style: "margin:6px 0" }, h("span", { class: `badge ${r.estado === "activa" ? "ok" : "neutral"}` }, r.estado === "activa" ? "Encendida" : "Apagada"), h("span", { class: "muted", style: "font-size:13px" }, r.accion)))),
+    h("details", { class: "card fu-gap" }, h("summary", {}, h("strong", {}, "Políticas (texto legal)"), h("span", { class: "faint" }, " · bajas, consentimiento y cadencias")), policyTabs, policyPane),
+    h("details", { class: "card fu-gap" }, h("summary", {}, h("strong", {}, "Detalles técnicos"), h("span", { class: "faint" }, " · integraciones y variables de entorno")),
+      c.integraciones.map((i) => h("div", { style: "margin:8px 0" }, h("div", { class: "row" }, h("span", { class: "badge neutral" }, i.estado), h("strong", { style: "font-size:13px" }, i.nombre)), i.requiere ? h("div", { class: "faint", style: "font-size:12px" }, i.requiere) : null)),
+      c.variables_entorno ? [h("h3", { style: "margin-top:14px" }, "Variables de entorno"), Object.entries(c.variables_entorno).map(([k, on]) => h("div", { class: "row mono" }, h("span", { class: `badge ${on ? "ok" : "neutral"}` }, on ? "definida" : "vacía"), k))] : null,
+      c.automatizaciones ? h("p", { class: "faint", style: "font-size:12px" }, `Envíos automáticos: ${c.automatizaciones.envios_automaticos}. n8n: ${c.automatizaciones.n8n}.`) : null));
 };
 
 views.prospeccion = async (v) => {
   const p = await api("/api/prospecting"); const reload = () => route();
   const NICHOS = [["dentista", "Clínica dental"], ["clinica", "Consultorio médico"], ["estetica_spa", "Estética / spa"], ["veterinaria", "Veterinaria"]];
-  const stat = (label, n, cls = "") => h("div", { class: `card kpi ${cls}`, style: "padding:12px" }, h("div", { class: "label" }, label), h("div", { class: "value", style: "font-size:22px" }, n ?? 0));
+  // Qué fuentes funcionan de verdad. El investigador cuenta como vivo si tomó un trabajo en las últimas 2 horas.
+  const vivo = p.investigador_visto && Date.now() - Date.parse(p.investigador_visto) < 2 * 3600e3;
+  const src = {
+    denue: p.denue ? { ok: true, txt: "DENUE (INEGI): conectado." }
+      : { ok: false, txt: "DENUE (INEGI): sin conectar.", fix: "Una persona saca el token gratis en el sitio de INEGI (DENUE) y lo carga en la app Terminal con: cd ~/Desktop/web-wizards-sales/cloudflare && npx wrangler secret put DENUE_TOKEN" },
+    osm: !p.investigador ? { ok: false, txt: "OpenStreetMap: sin conectar (falta el investigador del Mac).", fix: "Una persona carga el secreto WORKER_TOKEN con npx wrangler secret put WORKER_TOKEN y deja corriendo bin/ww investigator en el Mac." }
+      : vivo ? { ok: true, txt: "OpenStreetMap: conectado; el investigador del Mac está trabajando." }
+      : { ok: true, warn: true, txt: `OpenStreetMap: conectado, pero el investigador del Mac no ha trabajado ${p.investigador_visto ? `desde ${relDate(p.investigador_visto)}` : "nunca"}.`, fix: "Abre la app Terminal y corre: cd ~/Desktop/web-wizards-sales && bin/ww investigator" },
+  };
+  const usable = ["denue", "osm"].filter((k) => src[k].ok);
+  const status = h("div", { class: "card src-status" }, h("h3", {}, "¿Qué fuentes funcionan?"),
+    h("ul", {}, Object.values(src).map((s) => h("li", { class: `chk ${s.ok && !s.warn ? "ok" : s.ok ? "warn" : "bad"}` }, h("span", { class: "chk-i" }, s.ok && !s.warn ? "✓" : s.ok ? "!" : "✕"),
+      h("div", {}, s.txt, s.fix ? h("div", { class: "faint" }, h("strong", {}, "Cómo arreglarlo: "), s.fix) : null)))),
+    !usable.length ? h("div", { class: "notice warn" }, h("strong", {}, "Por ahora no se puede buscar desde aquí: "), "no hay ninguna fuente conectada. Mientras tanto, pídele a Claude en la terminal, por ejemplo: «busca 10 dentistas en Puebla». Así se han conseguido todos tus prospectos hasta hoy.") : null);
   const form = h("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault(); const f = e.target;
     const clases = ["A", "B", "C"].filter((c) => f[`c${c}`].checked);
-    const fuentes = ["denue", "osm"].filter((s) => f[`f_${s}`].checked);
-    const ok = await modal({ title: "Iniciar prospección", text: `Se buscarán negocios en fuentes públicas (${fuentes.join(" + ") || "ninguna"}), se descartarán duplicados y exclusiones, y el investigador del Mac verificará los sitios. Los resultados quedan en revisión: nada se registra ni se envía automáticamente.`, confirm: "Iniciar" });
+    const fuentes = usable.filter((s) => f[`f_${s}`]?.checked);
+    if (!fuentes.length) return toast("Elige al menos una fuente conectada.", "bad");
+    const ok = await modal({ title: "Iniciar búsqueda", text: `Se buscarán negocios en ${fuentes.map((x) => (x === "denue" ? "DENUE" : "OpenStreetMap")).join(" y ")}, se quitan duplicados y bajas, y el investigador revisa los sitios. Todo queda en Investigación para que tú lo revises: nada se registra ni se envía solo.`, confirm: "Iniciar" });
     if (!ok) return;
     try { const r = await api("/api/prospecting", { nicho: f.nicho.value, estado_mx: f.estado.value, municipio: f.municipio.value, cantidad: +f.cantidad.value,
       criterios: { clases, puntaje_min: +f.min.value, solo_con_sitio: f.sitio.checked }, fuentes });
-      toast(`Solicitud #${r.resultado.id}: ${r.resultado.mensaje || r.resultado.estado}`, "ok"); reload(); } catch (err) { toast(err.message, "bad"); }
+      toast(`Búsqueda #${r.resultado.id} iniciada.`, "ok"); reload(); } catch (err) { toast(err.message, "bad"); }
   } },
-    h("h2", {}, "Nueva solicitud"),
+    h("h2", {}, "Nueva búsqueda"),
     h("div", { class: "grid cols-3" },
-      h("label", {}, "Nicho", h("select", { class: "input", name: "nicho", style: "width:100%" }, NICHOS.map(([v, l]) => h("option", { value: v }, l)))),
+      h("label", {}, "Nicho", h("select", { class: "input", name: "nicho", style: "width:100%" }, NICHOS.map(([v2, l]) => h("option", { value: v2 }, l)))),
       h("label", {}, "Estado", h("input", { class: "input", name: "estado", value: "Puebla", required: true, style: "width:100%" })),
       h("label", {}, "Municipio o ciudad", h("input", { class: "input", name: "municipio", value: "Puebla", style: "width:100%" }))),
     h("div", { class: "grid cols-3", style: "margin-top:10px" },
-      h("label", {}, "Cantidad objetivo (calificados)", h("input", { class: "input", name: "cantidad", type: "number", min: 1, max: 200, value: 30, style: "width:100%" })),
+      h("label", {}, "¿Cuántos calificados quieres?", h("input", { class: "input", name: "cantidad", type: "number", min: 1, max: 200, value: 30, style: "width:100%" })),
       h("label", {}, "Puntaje mínimo", h("input", { class: "input", name: "min", type: "number", min: 0, max: 100, value: 50, style: "width:100%" })),
       h("div", {}, h("div", { class: "muted", style: "font-size:12px" }, "Clases aceptadas"), ["A", "B", "C"].map((c) => h("label", { class: "check", style: "display:inline-flex;margin-right:10px" }, h("input", { type: "checkbox", name: `c${c}`, checked: c !== "C" }), c)))),
     h("div", { class: "row", style: "margin-top:10px" },
-      h("label", { class: "check" }, h("input", { type: "checkbox", name: "f_denue", checked: true }), `DENUE (INEGI) ${p.denue ? "" : "· sin token"}`),
-      h("label", { class: "check" }, h("input", { type: "checkbox", name: "f_osm", checked: true }), "OpenStreetMap (vía investigador)"),
+      h("label", { class: `check ${src.denue.ok ? "" : "off"}` }, h("input", { type: "checkbox", name: "f_denue", checked: src.denue.ok, disabled: !src.denue.ok }), src.denue.ok ? "DENUE (INEGI)" : "DENUE (sin conectar)"),
+      h("label", { class: `check ${src.osm.ok ? "" : "off"}` }, h("input", { type: "checkbox", name: "f_osm", checked: src.osm.ok, disabled: !src.osm.ok }), src.osm.ok ? "OpenStreetMap" : "OpenStreetMap (sin conectar)"),
       h("label", { class: "check" }, h("input", { type: "checkbox", name: "sitio" }), "Solo negocios con sitio web")),
-    h("div", { class: "row", style: "margin-top:14px;justify-content:space-between" },
-      h("span", { class: "faint", style: "font-size:12px" }, p.investigador ? "Investigador habilitado: debe estar corriendo en el Mac (bin/ww investigator)." : "Investigador sin WORKER_TOKEN: los trabajos quedarán pendientes."),
-      h("button", { class: "btn primary", type: "submit" }, "Iniciar prospección")));
-  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Prospección"), h("p", {}, "Motor de búsqueda e investigación. Objetivo: 30 calificados al día sin sacrificar veracidad."))),
-    !p.denue ? h("div", { class: "notice warn", style: "margin-bottom:14px" }, "DENUE no está conectado (falta el secreto DENUE_TOKEN). Puedes usar OpenStreetMap mediante el investigador del Mac.") : null,
-    form,
-    h("h2", { style: "margin-top:24px" }, "Solicitudes"),
-    p.solicitudes.length ? h("div", { class: "stack" }, p.solicitudes.map((r) => h("div", { class: "card" },
-      h("div", { class: "row", style: "justify-content:space-between" }, h("div", {}, h("strong", {}, `#${r.id} · ${NICHOS.find((n) => n[0] === r.nicho)?.[1] || r.nicho} · ${r.municipio || r.estado_mx}`), " ",
-        h("span", { class: `badge ${r.estado === "completada" ? "ok" : r.estado === "investigando" ? "info" : "warn"}` }, r.estado)), h("span", { class: "faint" }, `${fmtDT(r.creado_en)} · ${r.creado_por}`)),
-      h("div", { class: "grid kpis", style: "margin-top:10px;grid-template-columns:repeat(auto-fill,minmax(120px,1fr))" },
-        stat("Encontrados", r.encontrados), stat("Duplicados", r.duplicados), stat("Investigados", r.investigados), stat("Descartados", r.descartados),
-        stat("Calificados", r.calificados, "accent"), stat("En revisión", r.en_revision), stat("Trabajos pendientes", (r.trabajos.pendiente || 0) + (r.trabajos.en_proceso || 0))),
-      r.mensaje ? h("p", { class: "faint", style: "font-size:12px;margin:10px 0 0" }, r.mensaje) : null)))
-      : h("div", { class: "card empty" }, "Todavía no hay solicitudes."));
+    h("div", { class: "row", style: "margin-top:14px;justify-content:flex-end" },
+      h("button", { class: "btn primary", type: "submit", disabled: !usable.length, title: usable.length ? "" : "No hay fuentes conectadas" }, usable.length ? "Iniciar búsqueda" : "Sin fuentes conectadas")));
+  // Estado real de cada búsqueda.
+  const reqState = (r) => {
+    const pend = (r.trabajos.pendiente || 0) + (r.trabajos.en_proceso || 0);
+    if (r.estado === "completada") return ["ok", "Terminada"];
+    if (r.estado === "fallida" || /error|fall/i.test(r.mensaje || "")) return ["bad", "Falló"];
+    if (pend && !vivo) return ["bad", "Detenida: el investigador del Mac no está corriendo"];
+    if (!r.encontrados && daysSince(r.creado_en) >= 1) return ["bad", "Sin resultados"];
+    return ["info", "Buscando"];
+  };
+  const fuenteTxt = (fs) => (fs || []).map((x) => (x === "denue" ? "DENUE" : x === "osm" ? "OpenStreetMap" : x)).join(" y ") || "sin fuente";
+  v.append(h("div", { class: "page-head" }, h("div", {}, h("h1", {}, "Buscar negocios"), h("p", {}, "Busca negocios nuevos en directorios públicos. Lo que encuentre queda en Investigación para que lo revises."))),
+    status, usable.length ? form : null,
+    h("h2", { style: "margin-top:24px" }, "Búsquedas"),
+    p.solicitudes.length ? h("div", { class: "stack" }, p.solicitudes.map((r) => { const [tone, label] = reqState(r); const pct = Math.min(100, Math.round((100 * (r.calificados || 0)) / Math.max(1, r.cantidad || 1)));
+      return h("div", { class: "card req" },
+        h("div", { class: "row", style: "justify-content:space-between" }, h("div", {}, h("strong", {}, `${NICHOS.find((n) => n[0] === r.nicho)?.[1] || r.nicho} en ${r.municipio || r.estado_mx}`), " ", h("span", { class: `badge ${tone}` }, label)),
+          h("span", { class: "faint" }, `Iniciada ${relDate(r.creado_en)} por ${r.creado_por}`)),
+        h("p", { class: "faint", style: "margin:6px 0" }, `Qué se buscó: hasta ${r.cantidad} calificados, puntaje mínimo ${r.criterios?.puntaje_min ?? "—"}, clases ${(r.criterios?.clases || []).join(", ") || "—"}, en ${fuenteTxt(r.fuentes)}.`),
+        h("div", { class: "meter", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Avance" }, h("div", { class: "meter-fill", style: `width:${pct}%` })),
+        h("p", { style: "margin:8px 0 0" }, `${r.encontrados || 0} encontrados · ${r.duplicados || 0} ya estaban · ${r.investigados || 0} revisados · ${r.calificados || 0} calificados de ${r.cantidad} · ${r.en_revision || 0} esperando tu revisión`),
+        r.mensaje ? h("p", { class: `${tone === "bad" ? "bad-text" : "faint"}`, style: "margin:6px 0 0;font-size:13px" }, humanize(r.mensaje)) : null); }))
+      : h("div", { class: "card empty" }, "Todavía no hay búsquedas."));
 };
 
 // ---------------------------------------------------------------- router
@@ -1055,6 +1688,9 @@ async function refreshCounts() {
     const s = await api("/api/summary");
     $("#c-leads").textContent = s.kpis.registrados; $("#c-review").textContent = s.kpis.en_revision || ""; $("#c-drafts").textContent = s.kpis.pendientes_aprobacion || "";
     const t = await api("/api/today"); const n = t.acciones.length + t.seguimientos.length + t.por_enviar.length + t.sin_accion.length; $("#c-today").textContent = n || "";
+    const g = s.objetivo, box = $("#nav-goal");
+    if (g && box) { box.hidden = false; $("#nav-goal-n").textContent = `${g.hoy} / ${g.meta}`; $("#nav-goal-bar").style.width = `${Math.min(100, (100 * g.hoy) / Math.max(1, g.meta))}%`;
+      const d = t.racha?.dias || 0; $("#nav-goal-streak").textContent = d ? `Racha: ${d} día${d === 1 ? "" : "s"} seguido${d === 1 ? "" : "s"}` : "Empieza tu racha hoy"; }
   } catch {}
 }
 let LISTENERS = false;

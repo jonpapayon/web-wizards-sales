@@ -76,8 +76,8 @@ class DemoUI(unittest.TestCase):
     def test_all_sections_render(self):
         with Server(self.root) as s:
             expect = {"hoy": "Activos sin próxima acción", "dashboard": "Objetivo diario", "prospectos": "DEMO Spa Luna", "pipeline": "Demo programada",
-                      "investigacion": "Área de revisión", "mensajes": "Aprobar para uso humano", "seguimientos": "Próximas acciones",
-                      "reportes": "Conversión por etapa", "configuracion": "Reglas de aprobación automática"}
+                      "investigacion": "Área de revisión", "mensajes": "Aprobar y pasar al siguiente", "seguimientos": "Esta semana",
+                      "reportes": "Conversión por etapa", "configuracion": "Envíos y respuestas automáticas"}
             for route, text in expect.items():
                 dom = browser(f"http://127.0.0.1:{s.port}/#/{route}", "--dump-dom")
                 self.assertIn(text, dom, route)
@@ -102,7 +102,7 @@ class RenderWithoutBrowser(unittest.TestCase):
 
     def test_real_crm_rendered(self):
         out = self.run_render(REPO, ["prospectos=WW-20261111-001", "prospectos=Oral Health", "prospectos/WW-20261111-003=Registrar baja",
-                                     "pipeline=Pendiente de aprobación", "mensajes=Aprobar para uso humano", "investigacion=Evidencia por prospecto",
+                                     "pipeline=Pendiente de aprobación", "mensajes=Aprobar y pasar al siguiente", "investigacion=Evidencia por prospecto",
                                      "dashboard=Objetivo diario"])
         self.assertIn("CRM real", out)
 
@@ -110,8 +110,8 @@ class RenderWithoutBrowser(unittest.TestCase):
         root = temp_root()
         try:
             out = self.run_render(root, ["hoy=Por aprobar", "hoy=Próximos 7 días", "dashboard=Objetivo diario", "prospectos=DEMO Spa Luna", "buscar:luna=DEMO Spa Luna", "buscar:0000 0004=DEMO Consultorio", "pipeline=Demo programada",
-                                         "investigacion=Área de revisión", "mensajes=Copiar", "seguimientos=Próximas acciones",
-                                         "reportes=Conversión por etapa", "configuracion=Reglas de aprobación automática"])
+                                         "investigacion=Área de revisión", "mensajes=Copiar", "seguimientos=Esta semana",
+                                         "reportes=Conversión por etapa", "configuracion=Envíos y respuestas automáticas"])
             self.assertIn("MODO DEMOSTRACIÓN", out)
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -141,8 +141,8 @@ class RenderWorkerBackend(unittest.TestCase):
                     except OSError:
                         time.sleep(0.1)
                 checks = ["dashboard=Objetivo diario", "prospectos=Clínica Dental Aiteli", "prospectos/WW-20261111-003=Registrar baja", "pipeline=Pendiente de aprobación",
-                          "investigacion=Evidencia por prospecto", "mensajes=Equipo comercial de Web Wizards", "seguimientos=Tareas internas",
-                          "reportes=Conversión por etapa", "configuracion=INEGI DENUE", "prospeccion=Nueva solicitud"]
+                          "investigacion=Evidencia por prospecto", "mensajes=Qué encontró la investigación", "seguimientos=Tareas internas",
+                          "reportes=Conversión por etapa", "configuracion=INEGI DENUE", "prospeccion=¿Qué fuentes funcionan?"]
                 out = subprocess.run([NODE, str(REPO / "tests" / "ui_render.mjs"), str(port), *checks], capture_output=True, text=True, timeout=120,
                                      env=dict(os.environ, WW_UI_LOGIN="ana:contraseña-de-prueba-123"))
                 self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

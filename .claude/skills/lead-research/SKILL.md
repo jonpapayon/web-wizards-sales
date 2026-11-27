@@ -88,8 +88,48 @@ Verificaciones recomendadas:
 
 Nunca registrar una señal por suposición. Si no se pudo verificar (sitio caído temporalmente, contenido bloqueado), anotarlo como "no verificado" y no sumarla.
 
-### Paso 5 — Salidas
-1. Llenar `templates/research-dossier.md` → `data/research/<slug>.md`.
+### Paso 5 — Auditoría comercial (dossier §10)
+Con lo verificado en los pasos 3 y 4, armar una auditoría breve: el negocio la recibe gratis si acepta. El primer mensaje la ofrece.
+
+1. **Revisar 7 frentes**, solo con fuentes públicas:
+   - Sitio y experiencia móvil.
+   - Perfil de Google Business.
+   - Reservas o cotizaciones.
+   - Canales de contacto.
+   - Redes sociales y anuncios.
+   - Experiencia del cliente (reseñas, tiempos y pasos para agendar).
+   - Competidores, solo si hay evidencia.
+2. **Clasificar cada hallazgo** en el área que toca (captación, conversión, automatización, seguimiento, retención o reputación) y como:
+   - **HECHO:** evidencia directa con URL.
+   - **HIPÓTESIS:** plausible, requiere confirmación.
+   - **NO VERIFICABLE:** no hay información.
+3. **Reglas que no se rompen:**
+   - Nunca afirmar que el negocio tiene un problema sin evidencia.
+   - La ausencia de información pública no es ausencia de un proceso interno. «No encontré agenda en línea» es HIPÓTESIS («podrían estar agendando a mano»), no HECHO.
+   - «Sin sitio propio» solo es HECHO si la sesión principal lo verificó en navegador (Paso 6). Hasta entonces es HIPÓTESIS.
+   - Sin estadísticas ni pérdidas económicas inventadas («pierde 30 % de clientes»).
+4. **Registrar también lo que el negocio hace bien** (§10.2). Siempre hay algo: por ejemplo, invierte en anuncios o publica su WhatsApp.
+5. **Priorizar** con la fórmula de §10.4: impacto + confianza + relevancia para Web Wizards + facilidad. Primero ingresos, conversión, eficiencia y retención; los detalles técnicos menores (año del copyright, favicon) van al final o no entran.
+6. **Escribir la versión para compartir** (§10.6, con el formato fijo de la plantilla: fortaleza, 2 oportunidades con «Vimos / Por qué importa / Recomendación» y 1 hipótesis como pregunta) y el gancho (§10.7). Gancho y versión para compartir usan solo HECHOS.
+7. **Las `evidencias` del JSON siguen siendo solo HECHOS** del catálogo de señales: las HIPÓTESIS nunca puntúan.
+
+### Paso 6 — Verificación en navegador (la hace la sesión principal, no el subagente)
+Un subagente no tiene navegador. Antes de calificar, la sesión principal confirma en Playwright (solo lectura) lo que el investigador dejó con confianza media o como HIPÓTESIS:
+- **Sitio propio:**
+  1. Búsqueda «nombre + ciudad» en `html.duckduckgo.com`.
+  2. Abrir los dominios candidatos.
+  3. Confirmar con el teléfono del anuncio dentro del sitio.
+- **Enlaces del anuncio o del perfil:** ¿cargan?, ¿son del negocio?
+- **Vista móvil:** el sitio a 390 px de ancho (menú, botón de cita, WhatsApp).
+- **Destinos reales:** abrir a dónde llevan los botones de llamar, WhatsApp y agendar (leer el `href` en el snapshot y abrirlo; los clics están bloqueados). Ahí salen los mejores hallazgos: un WhatsApp de otra sucursal, un número sin código de país, un dominio caído, un perfil eliminado, un «Agenda tu cita» que no agenda.
+- **Google Maps:** calificación, número de reseñas, sitio y teléfono de la ficha (la calificación buena va a §10.2; los datos que no coinciden con el sitio, a §10.3).
+- **Captura del hallazgo principal** para el diagnóstico visual (`templates/outreach/diagnostico-visual.md`, «Capturas»). Se guarda en `data/staging/<hoy>/capturas/<slug>/` y, al registrar el lead, se copia a `data/outreach/diagnosticos/<lead_id>/`.
+- **Biblioteca de anuncios de Meta:** desde el 2026-11-25 pide iniciar sesión en Playwright; no se evade. Lo que dependa de un anuncio queda con la fecha de la última lectura y se marca para que una persona lo confirme.
+
+Los resultados quedan en `data/staging/<hoy>/_evidencia-sitios-*.md` y suben o bajan cada hallazgo de tipo. Lo que se confirma pasa a HECHO con confianza alta.
+
+### Paso 7 — Salidas
+1. Llenar `templates/research-dossier.md`, incluida la §10 «Auditoría comercial», en `data/research/<slug>.md`.
 2. Escribir el JSON del candidato en `data/staging/<hoy>/<slug>.json` (sin `lead_id`, sin `calificacion`).
 3. Al terminar el lote, añadir `data/staging/<hoy>/_resumen-research.md` con: consultas usadas, candidatos creados, duplicados, descartes y motivos, fuentes con problemas de acceso.
 

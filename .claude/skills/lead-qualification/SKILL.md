@@ -79,6 +79,10 @@ Los valores v1 (`sitio_nuevo`, `rediseno_web`, `whatsapp_integracion`, `agenda_e
 - Negocio con varias sucursales del mismo dueño: un lead por sucursal solo si cada una tiene contacto propio; si no, un lead con nota de sucursales.
 - Datos contradictorios entre fuentes: usar el más reciente del propio negocio y documentar `INFO_INCONSISTENT`.
 - Sin acceso a Google Maps o Meta Ads Library: `volumen` y `anuncios` valen 0 y se anota como "no verificado" (no se infiere).
+- **Auditoría (dossier §10):**
+  - Solo los hallazgos tipo **HECHO** puntúan. Una **HIPÓTESIS** o algo **NO VERIFICABLE** nunca suma: por ejemplo, «no encontré agenda en línea» no es `BOOK_NONE` mientras no se verifique.
+  - **No hay doble conteo.** WEB_NONE y ADS_WEAK_LANDING que salen del mismo hecho («no tiene sitio») cuentan una sola vez: queda ADS_WEAK_LANDING si el anuncio lleva a chat o perfil.
+  - `servicio_recomendado[0]` = la solución de la oportunidad de prioridad 1 de §10.4.
 
 ## Recalificación
 Recalificar cuando: hay nuevas evidencias, pasaron >60 días, se reactiva un lead `pausado`, o el lead aún está en rúbrica v1. Conservar el puntaje anterior en `notas` (`recalificado AAAA-MM-DD: v1 B(58) → v2 B(64)`). En línea: `python3 scripts/ww_remote.py update WW-... --set criterios='{...}' --set puntaje_icp=... --set clasificacion=...`.

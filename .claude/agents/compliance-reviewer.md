@@ -16,7 +16,7 @@ Criterios (no los dupliques; aplícalos): `policies/opt-out.md`, `policies/conse
 **Contenido**
 - [ ] Sin precios, descuentos, plazos ni promesas de resultados; sin urgencia falsa ni afirmaciones engañosas.
 - [ ] Sin datos de pacientes, información de salud ni autores de reseñas.
-- [ ] Identifica a Web Wizards y a quien escribe; incluye la frase de baja canónica del canal.
+- [ ] Identifica a Web Wizards y a quien escribe. Primer contacto: **sin** frase de baja ni de rechazo preventiva y sin fórmulas sumisas (`guia-estilo-v4.md` §2). Seguimientos: frase de baja canónica del canal (`policies/opt-out.md` §5).
 
 **Políticas**
 - [ ] El lead no está dado de baja ni suprimido, y su estado no es final.

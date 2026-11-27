@@ -90,6 +90,11 @@ def split_sections(body):
     return secs
 
 
+def strip_comments(text):
+    """Quita notas internas (<!-- ... -->): nunca forman parte del texto que se copia o se abre en WhatsApp."""
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"<!--.*?-->", "", text or "", flags=re.S)).strip()
+
+
 def draft_files(lead_id=None):
     out = []
     for p in sorted((ROOT / "data" / "outreach").glob("WW-*.md")):
@@ -98,11 +103,12 @@ def draft_files(lead_id=None):
         meta, body = parse_frontmatter(p.read_text(encoding="utf-8"))
         secs = split_sections(body)
         out.append({"archivo": str(p.relative_to(ROOT)), "lead_id": meta.get("lead_id") or p.name[:15], "meta": meta,
-                    "asunto": secs.get("Asunto (solo email)", ""), "mensaje": secs.get("Mensaje", ""),
-                    "variante_b": secs.get("Variante B (opcional, otro gancho)", ""),
+                    "asunto": strip_comments(secs.get("Asunto (solo email)", "")), "mensaje": strip_comments(secs.get("Mensaje", "")),
+                    "variante_b": strip_comments(secs.get("Variante B (opcional, otro gancho)", "")),
                     "trazabilidad": secs.get("Trazabilidad", ""), "notas": secs.get("Notas para quien aprueba", ""),
                     "verificacion": secs.get("Verificación previa al envío", ""),
-                    "cumplimiento": next((secs[k] for k in reversed(list(secs)) if k.startswith("Revisión de cumplimiento")), ""),
+                    "auditoria": secs.get("Auditoría a enviar si acepta") or secs.get("Diagnóstico a enviar si acepta", ""),
+                    "cumplimiento": next((secs[k] for k in reversed(list(secs)) if k.startswith(("Revisión de cumplimiento", "Dictamen de cumplimiento"))), ""),
                     "historial": secs.get("Historial", ""),
                     "aviso": secs.get("_intro", ""), "markdown": body})
     return out
@@ -144,7 +150,7 @@ def commercial_args(body):
 
 def api_today():
     """Lo que una persona debe hacer hoy (misma forma que cloudflare/src/views.js › todayView)."""
-    leads, fus = rows("leads"), rows("followups")
+    leads, fus, ints = rows("leads"), rows("followups"), rows("interactions")
     today = datetime.now(crm.TZ).date()
     t, in7 = today.isoformat(), (today + timedelta(days=7)).isoformat()
     finals = SCHEMA["x-estados-finales"]
@@ -155,7 +161,9 @@ def api_today():
     by_fecha = lambda x: x.get("fecha") or ""
     return {
         "hoy": t,
-        "acciones": sorted([dict(s2(L), vencido=L["proximo_seguimiento"] < t) for L in live
+        "acciones": sorted([dict(s2(L), vencido=L["proximo_seguimiento"] < t,
+                                 enviados=sum(1 for i in ints if i["lead_id"] == L["lead_id"] and i["direccion"] == "saliente"
+                                              and i["tipo"] in ("seguimiento", "llamada") and not is_diag_sent(i))) for L in live
                             if L.get("proximo_seguimiento") and L["proximo_seguimiento"] <= t], key=by_fecha),
         "sin_accion": [s2(L) for L in live if L["estado_pipeline"] in active_states() and not (L.get("proxima_accion") and L.get("proximo_seguimiento"))],
         "por_enviar": [s2(L) for L in live if L["estado_pipeline"] == "aprobado"],
@@ -163,14 +171,105 @@ def api_today():
         "proximos": sorted([s2(L) for L in live if t < (L.get("proximo_seguimiento") or "") <= in7], key=by_fecha),
         "seguimientos": [dict(f, negocio=nombre.get(f["lead_id"], ""), vencido=f["fecha_programada"] < t) for f in fus
                          if f["estado"] not in ("enviado", "cancelado") and f["fecha_programada"] <= t],
+        "racha": streak_from(ints, today),
+        "semana": week_stats(ints, today),
+        "hitos": milestones(ints, leads),
     }
+
+
+ACTIVIDAD = {"aprobacion", "mensaje_inicial", "seguimiento", "llamada"}
+
+
+POST_REPLY = ["interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"]
+
+
+def _to_state(i, states):
+    return i.get("tipo") == "cambio_estado" and any(f" → {s}" in str(i.get("resumen", "")) for s in states)
+
+
+def week_stats(ints, today):
+    """Misma regla que views.js › weekStats: últimos 7 días contra los 7 anteriores."""
+    def calc(a, b):
+        r = [i for i in ints if a.isoformat() <= str(i.get("fecha_hora", ""))[:10] <= b.isoformat()]
+        return {"enviados": sum(1 for i in r if i["direccion"] == "saliente" and i["tipo"] in ("mensaje_inicial", "seguimiento")),
+                "aprobados": sum(1 for i in r if i["tipo"] == "aprobacion"),
+                "contestaron": len({i["lead_id"] for i in r if i["direccion"] == "entrante" and i["tipo"] == "respuesta_lead"}),
+                "avanzaron": len({i["lead_id"] for i in r if _to_state(i, POST_REPLY)})}
+    return {"actual": calc(today - timedelta(days=6), today), "anterior": calc(today - timedelta(days=13), today - timedelta(days=7))}
+
+
+def milestones(ints, leads):
+    """Misma regla que views.js › milestones: primera respuesta, primera oportunidad y primer ganado."""
+    nombre = {L["lead_id"]: L["nombre_negocio"] for L in leads}
+    def first(f):
+        xs = sorted((i for i in ints if f(i)), key=lambda i: str(i.get("fecha_hora", "")))
+        return {"fecha": xs[0]["fecha_hora"], "lead_id": xs[0]["lead_id"], "negocio": nombre.get(xs[0]["lead_id"], "")} if xs else None
+    def from_leads(states):
+        L = next((x for x in leads if x["estado_pipeline"] in states), None)
+        return {"fecha": "", "lead_id": L["lead_id"], "negocio": L["nombre_negocio"]} if L else None
+    return {"primera_respuesta": first(lambda i: i["direccion"] == "entrante" and i["tipo"] == "respuesta_lead"),
+            "primera_oportunidad": first(lambda i: _to_state(i, POST_REPLY)) or from_leads(POST_REPLY),
+            "primer_ganado": first(lambda i: _to_state(i, ["ganado"])) or from_leads(["ganado"])}
+
+
+def is_diag_sent(i):
+    return str(i.get("resumen", "")).startswith("Diagnóstico enviado")
+
+
+def diag_states(leads, ints):
+    """Misma regla que views.js › diagStateFrom: listo → enviado → contestado."""
+    out = {L["lead_id"]: "listo" for L in leads
+           if (ROOT / "data" / "outreach" / "diagnosticos" / L["lead_id"] / "diagnostico.json").exists()}
+    sent = {}
+    for i in ints:
+        if i.get("direccion") == "saliente" and is_diag_sent(i) and i["fecha_hora"] > sent.get(i["lead_id"], ""):
+            sent[i["lead_id"]] = i["fecha_hora"]
+    for lid, ts in sent.items():
+        out[lid] = "contestado" if any(i["lead_id"] == lid and i["tipo"] == "respuesta_lead" and i["fecha_hora"] > ts for i in ints) else "enviado"
+    return out
+
+
+def streak_from(ints, today):
+    """Misma regla que cloudflare/src/views.js › streakFrom: días hábiles seguidos con actividad; el domingo no rompe la racha."""
+    dias = {str(i.get("fecha_hora", ""))[:10] for i in ints if i.get("tipo") in ACTIVIDAD}
+    t = today.isoformat(); hoy = t in dias; n = 0
+    d = today if hoy else today - timedelta(days=1)
+    for _ in range(400):
+        if d.weekday() != 6:
+            if d.isoformat() not in dias:
+                break
+            n += 1
+        d -= timedelta(days=1)
+    de_hoy = lambda tipo: sum(1 for i in ints if i.get("tipo") == tipo and str(i.get("fecha_hora", "")).startswith(t))
+    return {"dias": n, "hoy_activo": hoy, "aprobados_hoy": de_hoy("aprobacion"),
+            "enviados_hoy": de_hoy("mensaje_inicial") + de_hoy("seguimiento")}
+
+
+def pipeline_leads():
+    """Leads para el Pipeline con la próxima acción sin fecha y el último contacto (igual que views.js › pipeline)."""
+    last = {}
+    for i in rows("interactions"):
+        if i["tipo"] in ("mensaje_inicial", "seguimiento", "llamada", "respuesta_lead") and i["fecha_hora"] > last.get(i["lead_id"], ""):
+            last[i["lead_id"]] = i["fecha_hora"]
+    return [dict(lead_summary(L), accion_texto=L.get("proxima_accion", ""), ultimo_contacto=last.get(L["lead_id"], "")) for L in rows("leads")]
+
+
+def evidence_brief(lead_id):
+    """Hallazgos de la investigación para la pantalla de aprobar (misma forma que views.js › evidenceBrief)."""
+    try:
+        e = json.loads(read_text(ROOT / "data" / "research" / f"{lead_id}.evidence.json") or "{}")
+    except ValueError:
+        return []
+    return [{"senal": str(x.get("senal", "")), "observacion": str(x.get("observacion", "")), "url": str(x.get("url", "")),
+             "fecha": str(x.get("fecha_verificacion", "")), "confianza": str(x.get("confianza", ""))} for x in e.get("evidencias", [])]
 
 
 def lead_summary(L):
     keys = ["lead_id", "nombre_negocio", "nicho", "subnicho", "ciudad", "estado_mx", "sitio_web", "telefono_publico",
             "whatsapp_publico", "email_publico", "puntaje_total", "clasificacion", "estado_pipeline", "fecha_registro",
             "fecha_fuente", "proximo_seguimiento", "aprobacion_estado", "fuente", "opt_out", "canal_preferido",
-            "motivo_perdida", "fecha_demo", "fecha_propuesta", "monto_implementacion", "monto_mensual", "fecha_actualizacion"]
+            "motivo_perdida", "fecha_demo", "fecha_propuesta", "monto_implementacion", "monto_mensual", "fecha_actualizacion",
+            "senales_oportunidad"]
     d = {k: L.get(k, "") for k in keys}
     d["proxima_accion"] = next_action(L)
     return d
@@ -212,18 +311,35 @@ def counted_rejected():
 
 
 # ---------------------------------------------------------------- vistas de lectura
+AFTER_REPLY = {"en_conversacion", "interesado", "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"}
+AFTER_MEETING = {"reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"}
+
+
+def outcome_sets(leads, ints):
+    """Misma definición que views.js › outcomeSets para KPIs, embudo y tasa de respuesta."""
+    after_send = active_states() | {"ganado", "perdido"}
+    ent = {i["lead_id"] for i in ints if i["direccion"] == "entrante"}
+    first = {i["lead_id"] for i in ints if i["tipo"] == "mensaje_inicial"}
+    met = {i["lead_id"] for i in ints if i["tipo"] == "reunion"}
+    ids = lambda f: [L["lead_id"] for L in leads if f(L)]
+    return {"contactados": ids(lambda L: L.get("fecha_primer_contacto") or L["lead_id"] in first or L["estado_pipeline"] in after_send),
+            "respondieron": ids(lambda L: L["lead_id"] in ent or L["estado_pipeline"] in AFTER_REPLY),
+            "reuniones": ids(lambda L: L["lead_id"] in met or L["estado_pipeline"] in AFTER_MEETING),
+            "ganados": ids(lambda L: L["estado_pipeline"] == "ganado")}
+
+
 def api_summary():
     leads, ints = rows("leads"), rows("interactions")
     today_s = datetime.now(crm.TZ).date().isoformat()
     ab = [L for L in leads if L["clasificacion"] in ("A", "B")]
-    contacted_states = active_states() | {"ganado", "perdido"}
-    contactados = [L for L in leads if L.get("fecha_primer_contacto") or L["estado_pipeline"] in contacted_states]
-    respuestas = [i for i in ints if i["direccion"] == "entrante"]
-    reuniones = {L["lead_id"] for L in leads if L["estado_pipeline"] in ("reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado")}
-    reuniones |= {i["lead_id"] for i in ints if i["tipo"] == "reunion"}
-    ganados = [L for L in leads if L["estado_pipeline"] == "ganado"]
+    O = outcome_sets(leads, ints)
+    contactados, respuestas, reuniones, ganados = O["contactados"], O["respondieron"], set(O["reuniones"]), O["ganados"]
     pend = staging_candidates()
-    actividad = Counter(e["ts"][:10] for e in audit_lines())
+    lines = audit_lines()
+    actividad = Counter(e["ts"][:10] for e in lines)
+    act_top = defaultdict(Counter)
+    for e in lines:
+        act_top[e["ts"][:10]][e.get("evento", "")] += 1
     days = [(datetime.now(crm.TZ).date() - timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
     calif_hoy = sum(1 for L in ab if L["fecha_registro"][:10] == today_s)
     cfg = load_config()
@@ -235,11 +351,12 @@ def api_summary():
                  "contactados": len(contactados), "respuestas": len(respuestas), "reuniones": len(reuniones),
                  "ganados": len(ganados), "en_revision": len(pend),
                  "tasa_conversion": round(100 * len(ganados) / len(contactados), 1) if contactados else None,
-                 "tasa_respuesta": round(100 * len({i['lead_id'] for i in respuestas}) / len(contactados), 1) if contactados else None},
+                 "tasa_respuesta": round(100 * len(respuestas) / len(contactados), 1) if contactados else None},
+        "listas": O,
         "objetivo": {"meta": cfg["objetivo_diario_calificados"], "hoy": calif_hoy},
         "por_estado": Counter(L["estado_pipeline"] for L in leads),
         "por_clase": Counter(L["clasificacion"] for L in leads),
-        "actividad": [{"dia": d, "eventos": actividad.get(d, 0),
+        "actividad": [{"dia": d, "eventos": actividad.get(d, 0), "top": [list(x) for x in act_top[d].most_common(3)],
                        "calificados": sum(1 for L in ab if L["fecha_registro"][:10] == d)} for d in days],
         "recientes": list(reversed(audit_lines(limit=12))),
     }
@@ -255,7 +372,8 @@ def api_lead(lead_id):
             "interacciones": [i for i in rows("interactions") if i["lead_id"] == lead_id],
             "seguimientos": [f for f in rows("followups") if f["lead_id"] == lead_id],
             "dossier": read_text(ROOT / L["evidencias"]), "evidencia": json.loads(ev) if ev else None,
-            "borradores": draft_files(lead_id), "auditoria": audit_lines(entidad=lead_id)}
+            "borradores": draft_files(lead_id), "auditoria": audit_lines(entidad=lead_id),
+            "catalogo_oportunidades": json.loads((REPO / "config" / "oportunidades.json").read_text(encoding="utf-8"))}
 
 
 def api_research():
@@ -284,11 +402,19 @@ def api_followups():
         if L.get("proximo_seguimiento") and L["estado_pipeline"] not in SCHEMA["x-estados-finales"]:
             d = date.fromisoformat(L["proximo_seguimiento"])
             acts.append({"lead_id": L["lead_id"], "negocio": L["nombre_negocio"], "estado": L["estado_pipeline"],
-                         "fecha": L["proximo_seguimiento"], "vencido": d < today_d, "accion": next_action(L)})
+                         "fecha": L["proximo_seguimiento"], "vencido": d < today_d, "accion": next_action(L),
+                         "canal": L.get("canal_preferido", ""), "ciudad": L.get("ciudad", ""),
+                         "clasificacion": L.get("clasificacion", ""), "puntaje_total": L.get("puntaje_total", ""),
+                         "accion_texto": L.get("proxima_accion", ""),
+                         "ultimo_contacto": max([i["fecha_hora"] for i in ints if i["lead_id"] == L["lead_id"]
+                                                 and i["tipo"] in ("mensaje_inicial", "seguimiento", "llamada", "respuesta_lead")], default=""),
+                         "enviados": sum(1 for i in ints if i["lead_id"] == L["lead_id"] and i["direccion"] == "saliente"
+                                         and i["tipo"] in ("seguimiento", "llamada") and not is_diag_sent(i))})
     for f in fus:
         f["negocio"] = by.get(f["lead_id"], {}).get("nombre_negocio", "")
         f["vencido"] = f["estado"] not in ("enviado", "cancelado") and date.fromisoformat(f["fecha_programada"]) < today_d
     return {"proximas": sorted(acts, key=lambda x: x["fecha"]), "seguimientos": fus,
+            "plantillas": read_text(REPO / "templates" / "outreach" / "follow-up-messages.md"),
             "historial": sorted([dict(i, negocio=by.get(i["lead_id"], {}).get("nombre_negocio", "")) for i in ints
                                  if i["tipo"] not in ("cambio_estado",)], key=lambda x: x["fecha_hora"], reverse=True),
             "respuestas": [i for i in ints if i["direccion"] == "entrante"],
@@ -306,14 +432,23 @@ def api_reports():
         return dict(g)
     order = ["calificado", "mensaje_borrador", "pendiente_aprobacion", "aprobado", "contactado", "en_conversacion", "interesado",
              "reunion_agendada", "demo_realizada", "propuesta_enviada", "negociacion", "ganado"]
-    reached = Counter()
+    ints = rows("interactions")
+    O = outcome_sets(leads, ints)
+    sets = {"contactado": set(O["contactados"]), "en_conversacion": set(O["respondieron"]), "reunion_agendada": set(O["reuniones"])}
+    by_lead = defaultdict(set)
+    for i in ints:
+        if i["tipo"] == "cambio_estado" and " → " in i["resumen"]:
+            by_lead[i["lead_id"]].add(i["resumen"].split(" → ")[1].split(".")[0])
+    reached, reached_ids, now = Counter(), defaultdict(list), Counter()
     for L in leads:
-        hist = {i["resumen"].split(" → ")[1].split(".")[0] for i in rows("interactions")
-                if i["lead_id"] == L["lead_id"] and i["tipo"] == "cambio_estado" and " → " in i["resumen"]}
-        hist.add(L["estado_pipeline"]); hist.add("calificado")
-        for st in order:
-            if st in hist:
+        hist = set(by_lead[L["lead_id"]]) | {L["estado_pipeline"], "calificado"}
+        hist |= {st for st, s in sets.items() if L["lead_id"] in s}
+        last = max((i for i, st in enumerate(order) if st in hist), default=-1)
+        for i, st in enumerate(order):
+            if i <= last and (st != "mensaje_borrador" or st in hist):
                 reached[st] += 1
+                reached_ids[st].append(L["lead_id"])
+        now[L["estado_pipeline"]] += 1
     calidad = Counter()
     nf = Counter()
     for L in leads:
@@ -330,7 +465,7 @@ def api_reports():
         daily[d.isoformat()] += 1
         weekly[f"{d.isocalendar().year}-S{d.isocalendar().week:02d}"] += 1
     return {"por_nicho": group("nicho"), "por_ciudad": group("ciudad"), "por_fuente": group("fuente"),
-            "embudo": [{"etapa": st, "leads": reached.get(st, 0)} for st in order],
+            "embudo": [{"etapa": st, "leads": reached.get(st, 0), "hoy": now.get(st, 0), "ids": reached_ids.get(st, [])} for st in order],
             "calidad_evidencia": dict(calidad), "campos_no_encontrados": dict(nf),
             "diario": dict(sorted(daily.items())), "semanal": dict(sorted(weekly.items())),
             "tiempo_investigacion": "No medido: los candidatos actuales no registran hora de inicio y fin de investigación. "
@@ -502,6 +637,44 @@ def import_candidates(body):
     return 200, {"ok": True, "resultado": out}
 
 
+def update_contact(lead_id, body):
+    """Mismas reglas que cloudflare/src/crm.js › updateContact."""
+    v = lambda k, n: str(body.get(k) or "").strip()[:n]
+    fail = lambda msg: (422, {"ok": False, "error": msg})
+    leads = rows("leads")
+    L = next((x for x in leads if x["lead_id"] == lead_id), None)
+    if not L:
+        return 404, {"ok": False, "error": f"No existe el lead {lead_id}"}
+    email, wa_raw, fuente = v("email_publico", 120).lower(), v("whatsapp_publico", 40), v("fuente_url", 600)
+    if email and not re.fullmatch(r"[^@\s;]+@[^@\s;]+\.[^@\s;]+", email):
+        return fail("El correo no es válido.")
+    wa = mx_e164(wa_raw)
+    if wa_raw and not wa:
+        return fail("El WhatsApp debe ser un número mexicano completo (10 dígitos).")
+    ch = {}
+    if email and email != L["email_publico"]:
+        ch["email_publico"] = email
+    if wa and wa != L["whatsapp_publico"]:
+        ch["whatsapp_publico"] = wa
+    if not ch:
+        return fail("Nada que actualizar.")
+    if not re.fullmatch(r"https?://[^\s;]+", fuente, re.I):
+        return fail("Indica la URL pública donde el negocio publica el dato.")
+    if crm.suppressed_hits(dict(L, **ch), rows("suppression")):
+        return fail("Ese dato está en la lista de exclusión: no se puede usar.")
+    exact, _ = crm.find_duplicates(ch, [x for x in leads if x["lead_id"] != lead_id])
+    if exact:
+        return fail(f"Ese dato ya pertenece a otro prospecto: {', '.join(x[0] for x in exact)}.")
+    nota = f"Contacto capturado ({', '.join(ch)}). Fuente: {fuente}"[:500]
+    fuentes = [x for x in L["otras_fuentes"].split(";") if x]
+    if fuente != L["fuente_url"] and fuente not in fuentes:
+        ch["otras_fuentes"] = ";".join([*fuentes, fuente])
+    args = ["update-lead", lead_id]
+    for k, x in ch.items():
+        args += ["--set", f"{k}={x}"]
+    return run_tool([*args, "--nota", nota], actor_of(body))
+
+
 def post_routes(path, body):
     if path == "/api/candidates":
         return import_candidates(body)
@@ -515,6 +688,9 @@ def post_routes(path, body):
         if body.get("nota"):
             args += ["--nota", str(body["nota"])[:500]]
         return run_tool(args, actor_of(body))
+    m = re.fullmatch(rf"/api/leads/{LEAD_RE}/contact", path)
+    if m:
+        return update_contact(m.group(1), body)
     m = re.fullmatch(rf"/api/leads/{LEAD_RE}/transition", path)
     if m:
         to = str(body.get("to", ""))
@@ -665,17 +841,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"eventos": audit_lines(limit=lim, since=q.get("since", [None])[0])})
             routes = {"/api/summary": api_summary, "/api/research": api_research, "/api/followups": api_followups,
                       "/api/today": api_today, "/api/reports": api_reports, "/api/config": api_config,
-                      "/api/leads": lambda: {"leads": [lead_summary(L) for L in rows("leads")]},
+                      "/api/leads": lambda: (lambda Ls, ds: {"leads": [dict(lead_summary(L), diag_estado=ds.get(L["lead_id"], "")) for L in Ls]})(
+                          rows("leads"), diag_states(rows("leads"), rows("interactions"))),
                       # Los borradores de leads que viven solo en D1 (IDs 500+) no tienen fila en el CSV local: se omiten
                       # en vez de romper la vista completa.
-                      "/api/drafts": lambda: (lambda L: {"borradores": [dict(d, lead=lead_summary(L[d["lead_id"]]))
+                      "/api/drafts": lambda: (lambda L: {"borradores": [dict(d, lead=lead_summary(L[d["lead_id"]]), evidencias=evidence_brief(d["lead_id"]))
                                                                         for d in draft_files() if d["lead_id"] in L]})(
                                                  {x["lead_id"]: x for x in rows("leads")}),
                       "/api/pipeline": lambda: {"estados": SCHEMA["$defs"]["estadoPipeline"]["enum"],
                                                 "transiciones": SCHEMA["x-transiciones"], "finales": SCHEMA["x-estados-finales"],
                                                 "con_seguimiento": SCHEMA["x-estados-con-seguimiento"],
                                                 "motivos_perdida": SCHEMA["$defs"]["motivoPerdida"]["enum"],
-                                                "leads": [lead_summary(L) for L in rows("leads")]}}
+                                                "leads": pipeline_leads()}}
             if path in routes:
                 return self._json(200, routes[path]())
             m = re.fullmatch(rf"/api/leads/{LEAD_RE}", path)

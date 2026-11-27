@@ -26,8 +26,28 @@ class APITests(unittest.TestCase):
         s, d = self.srv.get(f"/api/leads/{self.lead_id('Sonrisa')}")
         self.assertEqual(d["lead"]["nombre_negocio"], "DEMO Clínica Dental Sonrisa Ficticia")
         self.assertTrue(d["dossier"] and d["evidencia"] and d["borradores"])
+        self.assertIn("BOOK_PHONE_ONLY", d["catalogo_oportunidades"]["senales"])
         s, d = self.srv.get("/api/research")
         self.assertEqual(len([x for x in d["revision"] if not re.search(r"/(csv|manual)-", x["archivo"])]), 2)  # los del demo
+
+    def test_catalogo_oportunidades_coherente(self):
+        """Cada señal y servicio del esquema tiene oportunidad; los precios coinciden con la guía interna."""
+        import json
+        from pathlib import Path
+        repo = Path(__file__).resolve().parent.parent
+        cat = json.loads((repo / "config" / "oportunidades.json").read_text(encoding="utf-8"))
+        schema = json.loads((repo / "data" / "schema" / "crm.schema.json").read_text(encoding="utf-8"))["$defs"]
+        self.assertEqual(set(cat["senales"]) | {"GROWTH_SIGNAL"}, set(schema["senal"]["enum"]))  # crecimiento es contexto, no problema
+        self.assertEqual(set(cat["servicios"]), set(schema["servicio"]["enum"]))
+        for o in list(cat["senales"].values()) + list(cat["servicios"].values()):
+            self.assertIn(o["modulo"], cat["modulos"]); self.assertTrue(o["pregunta"].startswith("¿"))
+        guia = (repo / "templates" / "propuestas" / "guia-precios.md").read_text(encoding="utf-8")
+        for k, m in cat["modulos"].items():
+            if k in ("E", "REGALO"): continue
+            fila = re.search(rf"^\| \*\*{k}\. [^|]*\|[^|]*\| \+?\$([\d,]+) \|[^|]*\| (?:\+?\$([\d,]+)|incluido[^|]*) \|", guia, re.M)
+            self.assertIsNotNone(fila, k)
+            self.assertEqual(m["implementacion"], int(fila.group(1).replace(",", "")), k)
+            self.assertEqual(m["mensual"], int((fila.group(2) or "0").replace(",", "")), k)
 
     def test_security_headers_and_static(self):
         s, body, h = self.srv.request("GET", "/")
@@ -53,6 +73,17 @@ class APITests(unittest.TestCase):
         self.assertEqual(s, 422)
         s, d = self.srv.post(f"/api/leads/{lid}/transition", {"to": "no_contactar"})
         self.assertEqual(s, 422)
+
+    def test_edit_contact(self):
+        L = next(x for x in read_csv(self.root, "leads") if x["opt_out"] == "false" and x["estado_pipeline"] != "no_contactar")
+        lid, src = L["lead_id"], "https://negocio-prueba.example/contacto"
+        s, d = self.srv.post(f"/api/leads/{lid}/contact", {"email_publico": "nuevo@negocio-prueba.example", "por": "Ana Revisora"})
+        self.assertGreaterEqual(s, 400, d)
+        s, d = self.srv.post(f"/api/leads/{lid}/contact", {"email_publico": "Nuevo@Negocio-Prueba.example", "whatsapp_publico": "442 999 0001", "fuente_url": src, "por": "Ana Revisora"})
+        self.assertEqual(s, 200, d)
+        L = next(x for x in read_csv(self.root, "leads") if x["lead_id"] == lid)
+        self.assertEqual((L["email_publico"], L["whatsapp_publico"]), ("nuevo@negocio-prueba.example", "+524429990001"))
+        self.assertIn(src, L["otras_fuentes"])
 
     def test_pipeline_comercial_y_hoy(self):
         s, d = self.srv.get("/api/today")

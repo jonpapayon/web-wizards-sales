@@ -36,8 +36,8 @@ Meta: **30 leads calificados (A o B) por día**, sin duplicados, con fuente y fe
 ## Flujo del sistema
 
 ```
-lead-research ─► lead-qualification ─► ww_remote submit/register ─► personalized-outreach ─► compliance-reviewer ─► ww_remote draft/update ─► [APROBACIÓN HUMANA en el dashboard] ─► envío por una persona ─► follow-up
-   (dossier + staging)     (calificación)    (validación en el Worker, D1)         (borrador)                                        (pendiente_aprobacion)
+lead-research ─► lead-qualification ─► ww_remote submit/register ─► personalized-outreach ─► compliance-reviewer ─► ww_remote draft/update ─► ww_remote diagnostico ─► [APROBACIÓN HUMANA en el dashboard] ─► envío por una persona ─► follow-up
+   (dossier + staging)     (calificación)    (validación en el Worker, D1)         (borrador)                                        (pendiente_aprobacion)   (diagnóstico visual con capturas)
 ```
 
 La **sesión principal** orquesta: lanza subagentes, recoge sus resultados y sube todo al CRM en línea con `scripts/ww_remote.py` (D1 es la fuente principal; el usuario pide los leads en esta conversación y los revisa en `sales.webwizards.click`). Los subagentes no se llaman entre sí ni tienen red hacia el CRM. Antes de investigar, `ww_remote.py leads` da la lista actual para deduplicar. El procedimiento diario está en `workflows/daily-pipeline.md`. `crm_tool.py` y los CSV quedan como modo local, demo y respaldo.
@@ -131,7 +131,8 @@ Una regla escrita no es una restricción técnica: lo que realmente se bloquea, 
 Etapas 1 y 2 del `ROADMAP.md` completadas: CRM validado y dashboard local (`python3 app/server.py`, http://127.0.0.1:8765, o `bin/ww dev`, http://127.0.0.1:8787). CRM en producción en Cloudflare (ver arriba). Sin integraciones externas conectadas ni envíos.
 
 Reglas para trabajar en el sistema:
-- Remitente por defecto en borradores: "equipo comercial de Web Wizards". Nunca afirmar experiencia o clientes previos no demostrados.
+- Remitente por defecto en borradores: "Jonathan, de Web Wizards" (aprobado el 2026-11-13). Primer contacto: tono consultivo que ofrece un diagnóstico gratuito ya hecho, sin frase de baja preventiva (`templates/outreach/guia-estilo-v4.md`, aprobada el 2026-11-14); la auditoría vive en el dossier §10 (HECHO / HIPÓTESIS / NO VERIFICABLE). Nunca afirmar experiencia o clientes previos no demostrados.
+- Diagnóstico visual: todo lead A o B lleva uno (auditoría confirmada en navegador + captura del hallazgo principal), subido con `ww_remote.py diagnostico`; se entrega en PDF cuando el lead lo acepta. Procedimiento: `templates/outreach/diagnostico-visual.md`.
 - Evidencia: indicar `confianza` (alta: HTML crudo o navegador; media: WebFetch; baja: fragmento de buscador). Lo leído con WebFetch es confianza media y requiere confirmación humana en navegador antes de enviar.
 - Antes de dar por terminado un cambio de código: `python3 tests/run_all.py`.
 - La red por consola está bloqueada, con una sola excepción autorizada: `python3 scripts/ww_remote.py` hacia `sales.webwizards.click` con `AGENT_TOKEN` (ámbito «agente»: no aprueba, no envía, no da de baja). La investigación en vivo usa los subagentes (WebSearch/WebFetch) y Chrome en solo lectura (Playwright). Activar `research/` con red requiere autorización explícita de una persona.

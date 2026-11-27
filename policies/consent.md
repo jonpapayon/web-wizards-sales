@@ -19,7 +19,7 @@ Una baja (ver `policies/opt-out.md`) anula cualquier consentimiento.
 
 | Canal | ¿Primer contacto permitido? | Condiciones |
 |---|---|---|
-| Email | Sí, tras aprobación humana | Solo a correos que el negocio publica como contacto. Remitente real, asunto no engañoso, identificación y frase de baja. Nunca correos deducidos. |
+| Email | Sí, tras aprobación humana | Solo a correos que el negocio publica como contacto. Remitente real, asunto no engañoso e identificación; frase de baja según `policies/opt-out.md` §5 (no va en el primer contacto). Nunca correos deducidos. |
 | Formulario web | Sí, tras aprobación humana | Lo llena **una persona**, no el agente (bloqueado técnicamente). |
 | WhatsApp | Solo manual | Una persona, uno a uno, a un número que el negocio publica como canal de atención, tras aprobación. **Nunca** por Cloud API ni en lote. |
 | Instagram / Facebook DM | Solo manual | Una persona, desde la cuenta oficial de Web Wizards, a la cuenta del negocio. |
