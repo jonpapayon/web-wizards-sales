@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a0c11">
+  <meta name="theme-color" content="#191919">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <title>Web Wizards Sales OS</title>
-  <link rel="stylesheet" href="/styles.css?v=2026-11-27h">
+  <link rel="stylesheet" href="/tokens.css?v=2026-11-27u">
+  <link rel="stylesheet" href="/styles.css?v=2026-11-27u">
 </head>
 <body>
-  <!-- Íconos (trazo 2 px, estilo Lucide). Se usan con <svg class="i"><use href="#i-…"/></svg> -->
+  <!-- Íconos (trazo 1.5 px, estilo Lucide). Se usan con <svg class="i"><use href="#i-…"/></svg> -->
   <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
     <symbol id="i-today" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></symbol>
     <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
@@ -27,14 +29,15 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
     <symbol id="i-empty" viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7M12 11v10"/></symbol>
-    <symbol id="i-mark" viewBox="0 0 24 24"><path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z"/></symbol>
+    <!-- LogoMark: W modular de 10 cuadros en rejilla 5×4 (X...X / X.X.X / X.X.X / .X.X.) -->
+    <symbol id="i-mark" viewBox="0 0 5 4"><rect x="0.06" y="0.06" width=".88" height=".88"/><rect x="4.06" y="0.06" width=".88" height=".88"/><rect x="0.06" y="1.06" width=".88" height=".88"/><rect x="2.06" y="1.06" width=".88" height=".88"/><rect x="4.06" y="1.06" width=".88" height=".88"/><rect x="0.06" y="2.06" width=".88" height=".88"/><rect x="2.06" y="2.06" width=".88" height=".88"/><rect x="4.06" y="2.06" width=".88" height=".88"/><rect x="1.06" y="3.06" width=".88" height=".88"/><rect x="3.06" y="3.06" width=".88" height=".88"/></symbol>
   </svg>
 
   <a class="skip" href="#view">Saltar al contenido</a>
   <div id="banner"></div>
   <div class="layout">
     <aside class="sidebar" id="sidebar" aria-label="Navegación principal">
-      <div class="brand"><div class="logo" aria-hidden="true"><svg class="i"><use href="#i-mark"/></svg></div><div>Web Wizards<small>Sales OS</small></div></div>
+      <div class="brand"><div class="logo" aria-hidden="true"><svg class="logomark" viewBox="0 0 5 4"><use href="#i-mark"/></svg></div><div>Web Wizards<small>Sales OS</small></div></div>
       <nav class="nav" id="nav">
         <div class="nav-group">Trabajo</div>
         <a href="#/hoy" data-route="hoy"><svg class="i" aria-hidden="true"><use href="#i-today"/></svg>Hoy<span class="count" id="c-today"></span></a>
@@ -71,6 +74,6 @@
     </div>
   </div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
-  <script src="/app.js?v=2026-11-27h" type="module"></script>
+  <script src="/app.js?v=2026-11-27u" type="module"></script>
 </body>
 </html>

@@ -1,0 +1,124 @@
+@charset "UTF-8";
+/* ════════════════════════════════════════════════════════════════════
+   Web Wizards · SIGNAL CULTURE (modo oscuro operativo)
+   Única fuente de verdad de color, tipografía, forma y movimiento.
+   styles.css solo usa estas variables: no escribir colores fijos allí.
+   ════════════════════════════════════════════════════════════════════
+
+   PALETA OFICIAL
+     --carbon   #191919  fondo de la app
+     --paper    #F5F1E8  texto principal
+     --grey     #9C9C91  texto secundario, metadatos, iconos inactivos
+     --yellow   #F5E900  acción principal, selección, foco, activo
+     --orange   #FF593D  SOLO alertas y urgencia (sin contestar, vencido, error)
+
+   SUPERFICIES (solo mezclas de carbón con papel, sin tintes de color)
+     --surface-1     #202020  tarjetas, paneles
+     --surface-2     #2A2A2A  hover, campos, filas seleccionadas
+     --border        #333333  reglas finas (decorativas)
+     --border-strong #4A4A45  separación marcada, columnas, menús
+     --border-input  #6E6E66  borde de campos y controles (≥3:1, WCAG 1.4.11)
+
+   CONTRASTE MEDIDO (WCAG 2.1, texto normal exige 4.5:1)
+                    carbón   surface-1  surface-2
+     papel          15.60    14.45      12.73
+     gris           6.34     5.88       5.18
+     amarillo       13.85    12.83      11.30
+     naranja        5.65     5.24       4.61
+     carbón sobre amarillo 13.85 · carbón sobre naranja 5.65
+     borde de campo 3.42 / 3.17 frente a carbón / surface-1
+   No hay un gris «tenue» aparte: cualquier tono más oscuro que --grey
+   baja de 4.5:1 sobre surface-2. Lo secundario es siempre --grey.
+
+   SIGNIFICADO DE LOS ESTADOS (no inventar verdes ni azules)
+     activo / seleccionado / acción  → amarillo
+     urgente / vencido / error       → naranja
+     neutro / cerrado / en pausa     → gris
+     confirmado / listo / ganado     → papel con borde
+   ════════════════════════════════════════════════════════════════════ */
+
+/* Fuentes alojadas en el propio sitio (la CSP solo permite 'self').
+   Archivos esperados en app/static/fonts/ (nombres del zip de Google Fonts).
+   Mientras falten, se usa la fuente instalada (local) o la de respaldo. */
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 300 700; font-display: swap;
+  src: local("Space Grotesk"), url("/fonts/SpaceGrotesk-VariableFont_wght.ttf") format("truetype"); }
+@font-face { font-family: "Archivo Black"; font-style: normal; font-weight: 400; font-display: swap;
+  src: local("Archivo Black"), local("ArchivoBlack-Regular"), url("/fonts/ArchivoBlack-Regular.ttf") format("truetype"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap;
+  src: local("IBM Plex Mono"), local("IBMPlexMono-Regular"), url("/fonts/IBMPlexMono-Regular.ttf") format("truetype"); }
+@font-face { font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500 600; font-display: swap;
+  src: local("IBM Plex Mono Medium"), local("IBMPlexMono-Medium"), url("/fonts/IBMPlexMono-Medium.ttf") format("truetype"); }
+
+:root {
+  /* — Marca — */
+  --carbon: #191919;
+  --paper: #F5F1E8;
+  --grey: #9C9C91;
+  --yellow: #F5E900;
+  --orange: #FF593D;
+
+  /* — Superficies y reglas — */
+  --surface-1: #202020;
+  --surface-2: #2A2A2A;
+  --border: #333333;
+  --border-strong: #4A4A45;
+  --border-input: #6E6E66;
+  --scrim: rgba(25, 25, 25, .82);          /* carbón translúcido para modales */
+
+  /* — Semántica (lo que usa styles.css) — */
+  --bg: var(--carbon);
+  --surface: var(--surface-1);
+  --text: var(--paper);
+  --muted: var(--grey);
+  --faint: var(--grey);
+  --border-2: var(--border-strong);
+  --accent: var(--yellow);                 /* activo, selección, foco */
+  --on-accent: var(--carbon);              /* texto sobre amarillo: siempre carbón */
+  --accent-soft: var(--surface-2);         /* «seleccionado» = superficie + marca amarilla, sin tinte */
+  --alert: var(--orange);                  /* urgente, vencido, error */
+  --ok: var(--paper);                      /* confirmado = papel con borde */
+  --ok-soft: transparent;
+  --warn: var(--orange);                   /* pide atención */
+  --warn-soft: transparent;
+  --bad: var(--orange);
+  --bad-soft: transparent;
+  --info: var(--grey);
+  --info-soft: transparent;
+  --link: var(--paper);
+  --link-line: var(--border-input);
+  --focus: var(--yellow);
+
+  /* — Forma: reglas de 1 px en lugar de sombras, esquinas casi rectas — */
+  --radius: 4px;
+  --radius-sm: 2px;
+  --rule: 1px solid var(--border);
+  --shadow: none;
+  --bar-w: 3px;                            /* barra amarilla de selección */
+
+  /* — Tipografía — */
+  --font: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --display: "Archivo Black", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Escala: page-title / section / body / small / label-mono */
+  --fs-title: 26px;      /* título de vista (Archivo Black) */
+  --fs-kpi: 32px;        /* número grande de KPI (Archivo Black) */
+  --fs-section: 16px;    /* encabezado de sección */
+  --fs-body: 14px;       /* cuerpo */
+  --fs-small: 13px;      /* metadatos (mínimo de texto) */
+  --fs-label: 11.5px;    /* etiqueta mono en MAYÚSCULAS: encabezados de tabla, chips, grupos */
+  --ls-label: .08em;
+  /* Alias de la escala anterior */
+  --fs-xs: var(--fs-small); --fs-sm: var(--fs-small); --fs-md: var(--fs-body); --fs-lg: var(--fs-section);
+  --fs-xl: 20px; --fs-2xl: var(--fs-title);
+
+  /* — Espacio (4 px) y capas — */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px; --s10: 40px;
+  --row-h: 42px;
+  --z-sticky: 10; --z-drawer: 40; --z-modal: 50; --z-toast: 60;
+
+  /* — Movimiento: mínimo y funcional — */
+  --ease: cubic-bezier(.2, .7, .2, 1); --t-fast: 150ms; --t-med: 200ms;
+
+  color-scheme: dark;
+}
+@media (prefers-reduced-motion: reduce) { :root { --t-fast: 0ms; --t-med: 0ms; } }

@@ -2046,6 +2046,8 @@ views.prospeccion = async (v) => {
 // ---------------------------------------------------------------- router
 const LOADING = { hoy: "Cargando tu día…", prospeccion: "Cargando tus búsquedas…", dashboard: "Cargando tus números…", prospectos: "Cargando tus prospectos…", pipeline: "Cargando el pipeline…",
   investigacion: "Cargando los candidatos…", mensajes: "Cargando tus mensajes…", seguimientos: "Cargando tus seguimientos…", reportes: "Cargando tus números…", configuracion: "Cargando la configuración…" };
+// Numeración tipo sistema en la barra superior («01 / HOY»), en el orden del menú.
+const VIEW_N = { hoy: "01", mensajes: "02", seguimientos: "03", prospectos: "04", pipeline: "05", investigacion: "06", prospeccion: "07", dashboard: "08", reportes: "08", configuracion: "09" };
 const TITLES = { hoy: "Hoy", prospeccion: "Buscar negocios", dashboard: "Rendimiento", prospectos: "Prospectos", pipeline: "Pipeline", investigacion: "Investigación", mensajes: "Aprobar mensajes", seguimientos: "Seguimientos", reportes: "Rendimiento", configuracion: "Configuración" };
 let LAST_ROUTE = "", VIEW_KEYDOWN = null;  // atajos de la vista activa; se limpian al cambiar de pantalla
 function setMenu(open) {
@@ -2058,7 +2060,7 @@ async function route() {
   const key = views[name] ? name : "hoy";
   const navKey = key === "reportes" ? "dashboard" : key;
   document.querySelectorAll("#nav a").forEach((a) => { const on = a.dataset.route === navKey; a.classList.toggle("active", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"); });
-  $("#page-title").textContent = TITLES[key]; document.title = `${TITLES[key]} · Web Wizards Sales OS`; setMenu(false);
+  $("#page-title").textContent = TITLES[key]; $("#page-title").dataset.n = VIEW_N[key] || ""; document.title = `${TITLES[key]} · Web Wizards Sales OS`; setMenu(false);
   const changed = location.hash !== LAST_ROUTE; LAST_ROUTE = location.hash; VIEW_KEYDOWN = null; ON_RESIZE = null;
   const v = $("#view"); const label = param && key === "prospectos" ? "Cargando la ficha…" : LOADING[key]; const sk = skeleton(label); v.replaceChildren(sk);
   // Si tarda más de lo normal, lo dice (y ofrece reintentar) en vez de quedarse en el esqueleto.

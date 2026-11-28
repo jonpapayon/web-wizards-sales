@@ -1,0 +1,17 @@
+Fuentes de la interfaz · SIL Open Font License 1.1 (uso, inserción y redistribución libres)
+Origen: repositorio oficial google/fonts (descargadas el 2026-11-27, sin modificar).
+
+- Space Grotesk (SpaceGrotesk-VariableFont_wght.ttf)
+  Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+  Licencia: https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/OFL.txt
+
+- Archivo Black (ArchivoBlack-Regular.ttf)
+  Copyright 2017 The Archivo Black Project Authors (https://github.com/Omnibus-Type/ArchivoBlack)
+  Licencia: https://raw.githubusercontent.com/google/fonts/main/ofl/archivoblack/OFL.txt
+
+- IBM Plex Mono (IBMPlexMono-Regular.ttf, IBMPlexMono-Medium.ttf)
+  Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+  Licencia: https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexmono/OFL.txt
+
+Texto completo de la OFL 1.1: https://openfontlicense.org
+Pendiente: copiar aquí el OFL.txt de cada familia (viene en el zip de fonts.google.com).
